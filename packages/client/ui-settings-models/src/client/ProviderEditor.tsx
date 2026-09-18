@@ -73,6 +73,12 @@ export interface ProviderEditorProps {
    * override every one of them and the card does not offer it.
    */
   declared?: boolean
+  /**
+   * Why this route's adapter refuses each named model, keyed by model id.
+   * Shown on the matching model row: the row survives a refusal so the field
+   * the message names is the one in front of the user.
+   */
+  modelErrors?: Record<string, string>
   /** The owning namespace view (schema, layers, secrets). */
   namespace: SettingsNamespaceView
   /**
@@ -608,51 +614,99 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
                   />
                   {endpointHint === undefined ? null : <span id={`${props.provider}-endpoint-hint`} className={styles['advancedHint']}>{endpointHint}</span>}
                 </div>
-                {/* The protocol sits beside the endpoint it describes, as it does
-                    on the create card. */}
-                {ownsIdentity
-                  ? (
-                    <div className={styles['field']}>
-                      <span className={styles['fieldLabel']}>{t('customApi')}</span>
-                      <select
-                        className={`${styles['input']} ${styles['selectInput']}`}
-                        value={probeApi ?? ''}
-                        aria-label={t('customApi')}
-                        disabled={disabled}
-                        onChange={(event) => { setField('api', event.target.value) }}
-                      >
-                        {/* A profile naming no protocol — hand-written into
-                            cordis.patch.yml with no model to need one — selects
-                            nothing rather than reading as if it had picked the
-                            first choice. The option is named because a screen
-                            reader announces it either way, and an empty one is
-                            announced as a choice with no identity. */}
-                        {probeApi === undefined ? <option value="">{t('customApiUnset')}</option> : null}
-                        {protocols.map(choice => <option key={choice} value={choice}>{protocolLabel(t, choice)}</option>)}
-                      </select>
-                    </div>
-                  )
-                  : null}
-                {retryDefaults === undefined
-                  ? null
-                  : (
-                    <RetryPolicyEditor
-                      policy={schema.getPath(draft, ['retryPolicy'])}
-                      defaults={retryDefaults}
-                      failure={retryFailure}
-                      failureId={`${props.provider}-retry-failure`}
-                      t={t}
-                      disabled={disabled}
-                      onChange={(next) => {
-                        setDraft(current => next === undefined
-                          ? schema.deletePath(current, ['retryPolicy'])
-                          : schema.setPath(current, ['retryPolicy'], next))
-                      }}
-                    />
-                  )}
-              </FoldSection>
-            </>
-          )}
+              )
+              : null}
+            <div className={styles['field']}>
+              <span className={styles['fieldLabel']}>{t('baseUrl')}</span>
+              <input
+                className={styles['input']}
+                type="text"
+                value={stringAt(draft, 'baseURL') ?? ''}
+                placeholder={family === 'deepseek'
+                  ? t('deepSeekBaseUrl')
+                  : baseURL === undefined ? t(endpointEnv.length > 0 ? 'baseUrlConfigured' : 'baseUrlDefault')
+                    : t('baseUrlPlaceholder').replace('{url}', () => baseURL)}
+                aria-describedby={endpointHint === undefined ? undefined : `${props.provider}-endpoint-hint`}
+                aria-label={t('baseUrl')}
+                disabled={disabled}
+                onChange={(event) => {
+                  setField('baseURL', event.target.value === '' ? undefined : event.target.value)
+                }}
+              />
+              {endpointHint === undefined ? null : <span id={`${props.provider}-endpoint-hint`} className={styles['advancedHint']}>{endpointHint}</span>}
+            </div>
+            {/* The protocol sits beside the endpoint it describes, as it does
+                on the create card. */}
+            {ownsIdentity
+              ? (
+                <div className={styles['field']}>
+                  <span className={styles['fieldLabel']}>{t('customApi')}</span>
+                  <select
+                    className={`${styles['input']} ${styles['selectInput']}`}
+                    value={probeApi ?? ''}
+                    aria-label={t('customApi')}
+                    disabled={disabled}
+                    onChange={(event) => { setField('api', event.target.value) }}
+                  >
+                    {/* A profile naming no protocol — hand-written into
+                        cordis.patch.yml with no model to need one — selects
+                        nothing rather than reading as if it had picked the
+                        first choice. The option is named because a screen
+                        reader announces it either way, and an empty one is
+                        announced as a choice with no identity. */}
+                    {probeApi === undefined ? <option value="">{t('customApiUnset')}</option> : null}
+                    {protocols.map(choice => <option key={choice} value={choice}>{protocolLabel(t, choice)}</option>)}
+                  </select>
+                </div>
+              )
+              : null}
+            {retryDefaults === undefined
+              ? null
+              : (
+                <RetryPolicyEditor
+                  policy={schema.getPath(draft, ['retryPolicy'])}
+                  defaults={retryDefaults}
+                  failure={retryFailure}
+                  failureId={`${props.provider}-retry-failure`}
+                  showFailure={customizedOpen}
+                  t={t}
+                  disabled={disabled}
+                  onChange={(next) => {
+                    setDraft(current => next === undefined
+                      ? schema.deletePath(current, ['retryPolicy'])
+                      : schema.setPath(current, ['retryPolicy'], next))
+                  }}
+                />
+              )}
+            {/* Both families edit the same rows through the same contract; only
+                the extras differ — DeepSeek's inherited capacities, pi-ai's
+                endpoint interrogation. */}
+            {family === 'deepseek'
+              ? (
+                <DeepSeekModelsEditor
+                  {...catalogProps}
+                  defaultContextWindow={typeof defaultContextWindow === 'number'
+                    ? defaultContextWindow
+                    : undefined}
+                  defaultMaxTokens={typeof defaultMaxTokens === 'number' ? defaultMaxTokens : undefined}
+                />
+              )
+              : (
+                <ModelListEditor
+                  {...catalogProps}
+                  catalogProvider={props.declared === true ? undefined : props.provider}
+                  reasoningLevels={reasoning.levels}
+                  reasoningLevelsOnly={reasoning.levelsOnly}
+                  defaultInput={Array.isArray(defaultInput) ? defaultInput : undefined}
+                  probe={probe}
+                  probeBlocked={keyRemoval !== undefined ? 'keyRemovePending' : shownKeyFailure}
+                  operations={operations}
+                  onBusyChange={setListBusy}
+                  {...props.modelErrors === undefined ? {} : { modelErrors: props.modelErrors }}
+                />
+              )}
+          </div>
+        </details>}
       </>
     )
   }
