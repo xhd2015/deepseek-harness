@@ -829,6 +829,7 @@ describe('sandbox escalation through the generic task producer', () => {
     const result = await call(ctx, 'bash', { ...escalate, sandbox_permissions: 'workspace-write' }, sandboxAgent('danger-full-access'))
     expect(result.isError, text(result)).toBe(false)
     expect(bash.modes).toEqual(['danger-full-access'])
+    expect(text(result)).toContain('[sandbox: escalation to "workspace-write" ignored — this call ran at "danger-full-access" mode]')
     expect(prompted).not.toHaveBeenCalled()
 
     const malformed = sandboxAgent()
@@ -837,7 +838,7 @@ describe('sandbox escalation through the generic task producer', () => {
       data: { mode: 'unknown-mode' },
       seq: malformed.session.seq,
     })
-    expect(text(await call(ctx, 'bash', escalate, malformed))).toContain('unsupported sandbox escalation from "unknown-mode" to "workspace-write"')
+    expect(text(await call(ctx, 'bash', escalate, malformed))).toContain('[sandbox: escalation to "workspace-write" ignored — this call ran at "unknown-mode" mode]')
   })
 
   it.each(['workspace-write', 'danger-full-access'] as const)('runs a repeated %s request without approval', async (mode) => {
