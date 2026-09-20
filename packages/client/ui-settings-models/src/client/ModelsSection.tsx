@@ -392,7 +392,11 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
   // Hand-declared routes live in the pi-ai namespace, which is also the only
   // one whose schema names the protocols one may speak; without it mounted
   // there is nothing to declare and the mode is not offered.
-  const piAi = state.namespaces.get(PI_AI_ADAPTER_NS)
+  // A deployment may supply the proxy provider section under either settings
+  // namespace; the card that writes it and the picker that reads it agree on
+  // the same resolved name.
+  const piAiNs = state.namespaces.has('llm-proxy-providers') ? 'llm-proxy-providers' : PI_AI_ADAPTER_NS
+  const piAi = state.namespaces.get(piAiNs)
   const protocols = protocolChoices(piAi, PI_AI_PROFILE_PATH, schema)
   const reasoningLevels = reasoningLevelChoices(piAi, PI_AI_PROFILE_PATH, schema)
   // Each mode is offered while its namespace is mounted and enabled while it
@@ -705,6 +709,7 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
                       taken={state.rows.map(row => row.entry.provider)}
                       protocols={protocols}
                       reasoningLevels={reasoningLevels}
+                      settingsNs={piAiNs}
                       revision={piAi.revision}
                       operations={operations}
                       t={t}
