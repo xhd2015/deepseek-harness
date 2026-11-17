@@ -179,7 +179,7 @@ export function pathOps(
 /** The editor layout the serving adapter's namespace selects. */
 function layoutOf(ns: string): EditorLayout {
   if (ns === 'llm-deepseek') return 'deepseek'
-  if (ns === 'llm-proxy-providers') return 'pi-ai'
+  if (ns === 'llm-pi-ai') return 'pi-ai'
   return 'unknown'
 }
 
