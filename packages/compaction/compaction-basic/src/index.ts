@@ -535,7 +535,7 @@ export class BasicCompactionEngine extends CompactionEngine {
     if (typeof projectedWindow === 'number' && Number.isInteger(projectedWindow) && projectedWindow > 0) {
       return retainTokensForSummarizerOnSurface(agent.session, measurement, projectedWindow)
     }
-    const target = routedTarget(agent.session) ?? conversationTarget(agent)
+    const target = routedTarget(agent.session) ?? conversationTarget(agent, (await this.answeredRoute).stateOf(agent.session))
     if (target === undefined) return 0
     try {
       const context = (await this.ctx.llm.resolveModelInfo(target.provider, target.model, signal)).context
