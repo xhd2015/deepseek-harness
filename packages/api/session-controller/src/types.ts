@@ -333,6 +333,8 @@ export interface SessionForkRequest {
   readonly allowMigration?: boolean
   /** Durable classification of the child; omission creates an ordinary Session. */
   readonly origin?: 'side'
+  /** Child working directory; omission copies the source header cwd. */
+  readonly cwd?: string
 }
 
 /** Identity of a newly forked Session. */
