@@ -5763,6 +5763,7 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
       'client-ui-sidechat SidechatToast id \'sidechat.notice\'',
       'client-ui-workspace UnknownSessionHint id \'workspace-unknown-session\'',
       'cua PermissionToast id \'cua-permission-outcome\'',
+      'session-log-export AutoContinueToast id \'session-log-download.auto-continue-toast\'',
       'session-log-export SessionMarkdownCopyToast id \'session-log-download.copy-toast\'',
       'session-log-export SessionLogDownloadDialog id \'session-log-download\'',
     ],
