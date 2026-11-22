@@ -740,7 +740,7 @@ Source: [`packages/llm/llm-retry/src/types.ts:11`](../packages/llm/llm-retry/src
 'message/edit': { edits: readonly MessageEdit[] }
 ```
 
-Source: [`packages/core/session/src/types.ts:457`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:460`](../packages/core/session/src/types.ts)
 
 ### `model/*`
 
@@ -4431,7 +4431,7 @@ One of:
 
 SHA-256: `db44ea20704359e0c9a9b8067275bba115cdbaf719089bacc7c332cf4b2cb0d6`
 
-Sources: [`packages/core/session/src/types.ts:466`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:469`](../packages/core/session/src/types.ts)
 
 One of:
 
@@ -6597,20 +6597,6 @@ SHA-256: `576a2de8355eb09850963ff5953420b172e274d9283666eb7d889097db120796`
 | `summary` | required | [`ContentBlock[]`](#persistence-type-sha256-b52f215a6cd691058a3413c12f161fa3b563a2f4895adb3df6f744ec4b0a6ef1) |
 | `usage` | optional | [`TokenUsage`](#persistence-type-sha256-fec5442b9ee4122e10514d81d5a43648003fe8bfb7ee2ba50c0cdbdd383ed394) |
 
-<a id="persistence-type-sha256-3e4e7683b0192c9f0e6a75c59076108f017892cdb302a98032c2632fd79c356f"></a>
-
-### `{ compactionId, sourceCommandId?, turn }`
-
-SHA-256: `3e4e7683b0192c9f0e6a75c59076108f017892cdb302a98032c2632fd79c356f`
-
-Sources: [`packages/compaction/compaction/src/types.ts:24`](../packages/compaction/compaction/src/types.ts)
-
-| Property | Presence | Type |
-|---|---|---|
-| `compactionId` | required | `string` |
-| `sourceCommandId` | optional | `string` |
-| `turn` | required | [`OptionalSessionSeq`](#persistence-type-sha256-3bd652ebfa8726b3ce3937a4f1bd2759e02f86b3a08a20f9e41a8513656fbc5f) |
-
 <a id="persistence-type-sha256-792eb6cb1f6bed8331e25d90ebd3b84a5c2c3f0f346ac5f64c4fb1d077eb463b"></a>
 
 ### `{ contentIndex, name, noticeIndex?, order, … }`
@@ -6702,7 +6688,7 @@ Sources: [`packages/llm/llm-retry/src/types.ts:30`](../packages/llm/llm-retry/sr
 
 SHA-256: `813c6ee3dff7b3f47e109491c77b60fbb589111b58f67a45a982b9bf5f2d0a62`
 
-Sources: [`packages/core/session/src/types.ts:473`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:476`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -6767,7 +6753,7 @@ Sources: [`packages/experimental/liveshare/src/host/viewer-principal.ts:29`](../
 
 SHA-256: `038ed8a6dda78f26ae421b3980f40bd427d395a94a9fa771d1a2dd0bcb27a326`
 
-Sources: [`packages/core/session/src/types.ts:457`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:460`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -8783,7 +8769,7 @@ Sources: [`packages/web/web-search-deepseek/src/provider.ts:65`](../packages/web
 
 SHA-256: `8ef5057e9c7a74dbc22a928561f490f69235ce1523b4cb3bf4fc6e139ecb9844`
 
-Sources: [`packages/core/session/src/types.ts:467`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:470`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
