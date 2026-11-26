@@ -47,6 +47,7 @@ function stubAgent(ctx: Context, cwd: string, name: string): Agent {
     inbox: unsupportedInbox(),
     send() {}, followup() {}, steer() {}, inject() {}, cancel() {},
     whenIdle: async () => {}, runMaintenance: task => task(new AbortController().signal),
+    pause: () => false, resumePaused: () => false,
   }
 }
 
