@@ -13,9 +13,21 @@ const unusedRequire: ClientBundleRequire = Object.assign(
   },
 )
 
+/** Baseline entries the module table resolves through their own `immediately` rows. */
+const MODULE_TABLE_LIBRARIES = new Set<string>([
+  '@deepseek-ai/dsh-client-ui-slots',
+  '@deepseek-ai/dsh-client-ui-primitives',
+  '@deepseek-ai/dsh-client-ui-dockkit',
+])
+
 describe('getSourceStaticModules', () => {
-  it('seeds every platform module once, in baseline order', () => {
-    expect(getSourceStaticModules().map(row => row.id)).toEqual([...PLATFORM_MODULES])
+  it('seeds every statically linked platform module once, in baseline order', () => {
+    // `ui-slots`, `ui-primitives`, and `ui-dockkit` are `immediately` dynamic
+    // plugins: the module table resolves their rows by package name, so the
+    // shell seeds every other baseline entry and nothing twice.
+    const seeded = getSourceStaticModules().map(row => row.id)
+    expect(seeded).toEqual(PLATFORM_MODULES.filter(id => !MODULE_TABLE_LIBRARIES.has(id)))
+    expect(new Set(seeded).size).toBe(seeded.length)
   })
 
   it('hands the loader the imported source namespace itself', () => {

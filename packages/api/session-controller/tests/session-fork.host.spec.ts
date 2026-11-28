@@ -414,11 +414,6 @@ describe('sessions.fork', () => {
     await ctx.fiber.dispose()
   })
 
-  it('attaches a subagent fork to its nearest workspace-owning ancestor', async () => {
-    const accounted: SessionId[] = []
-    const attachSession = vi.fn<(sessionId: SessionId) => Promise<void>>()
-      .mockResolvedValue(undefined)
-
   /** A Workspace stub that records attachments; `accounted` lists the Sessions it already owns. */
   function attachingWorkspace(accounted: SessionId[]) {
     const attachSession = vi.fn<(sessionId: SessionId) => Promise<void>>().mockResolvedValue(undefined)

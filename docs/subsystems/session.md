@@ -1073,11 +1073,9 @@ workspaceDesktop(): { name: string; available: boolean; fileManager: 'finder' | 
 @Remote('compactIntoNew') compactIntoNew(request: SessionCompactIntoNewRequest): Promise<SessionCompactIntoNewValue>
 
 /**
- * Fork one cold-readable exact event prefix into a new Session. An omitted
- * boundary selects the latest completed-turn prefix; an open cut receives
- * synthetic fork closers.
- * @param request - source Session, optional exact inclusive event boundary, migration preflight choice, and child origin.
- * @returns the new Session identity.
+ * Copy a Session's history into a new child Session, optionally compacted.
+ * @param request - source Session identity, child cwd, and whether a migration may be skipped.
+ * @returns the child identity and whether a compaction ran.
  */
 @Remote('fork') fork(request: SessionForkRequest): Promise<SessionForkValue>
 
@@ -1127,6 +1125,20 @@ workspaceDesktop(): { name: string; available: boolean; fileManager: 'finder' | 
  * @returns acknowledgement that cancellation was requested.
  */
 @Remote('cancel') cancel(request: SessionCancelRequest): SessionCancelValue
+
+/**
+ * Suspend one live turn without ending the Session.
+ * @param request - Session whose turn is paused.
+ * @returns acknowledgement that the pause was admitted.
+ */
+@Remote('pause') pause(request: SessionPauseRequest): SessionPauseValue
+
+/**
+ * Continue one paused Session without admitting a new message.
+ * @param request - Session whose paused turn is continued.
+ * @returns acknowledgement that the continuation started.
+ */
+@Remote('unpause') unpause(request: SessionUnpauseRequest): Promise<SessionUnpauseValue>
 
 /**
  * Read one cold-safe, message-aligned Session history page.

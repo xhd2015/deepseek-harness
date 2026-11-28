@@ -608,9 +608,6 @@ export class ReactLoopAgent implements Agent {
           if (session === this.session) toolRecovery.observe(event)
         })
         try {
-          // A committed injected batch buys one step without inbox input: its
-          // messages are already on the surface, so an empty claim is expected.
-          if (turnEnds && decision.messages.length === 0 && !this.hasInjectedPending() && phase.resume !== true) break
           // max-tokens is sticky: once any step hits the ceiling, later steps
           // that complete normally must not downgrade the turn outcome.
           const stepEnd = await this.step(decision)
@@ -647,15 +644,14 @@ export class ReactLoopAgent implements Agent {
       // A pause closes the turn as an aborted hook turn and marks the Session
       // paused, so Continue can be answered from the log tail.
       if (cause !== undefined && cause.kind === 'hook' && cause.reason === PAUSE_REASON) this.paused = true
-      // Every failure is structured: an `LlmError` keeps its facts, a tool
-      // activation failure keeps its code, and anything else flattens to
-      // `errorChain` text under the `UNKNOWN` code.
+      // Every failure is structured: an `LlmError` keeps its facts, and
+      // anything else flattens to `errorChain` text under the `UNKNOWN` code.
       turnEnds = cause === undefined
         ? {
           kind: 'error',
           error: error instanceof LlmError
             ? error.failure
-            : { message: errorChain(error), code: error instanceof ToolActivationError ? error.code : 'UNKNOWN' },
+            : { message: errorChain(error), code: 'UNKNOWN' },
         }
         : { kind: 'aborted', reason: cause }
       // Before `turn/end` settles the claim, the inbox returns it unless the queue was cleared.

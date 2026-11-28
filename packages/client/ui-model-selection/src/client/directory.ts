@@ -204,14 +204,17 @@ export class ModelDirectory {
     // publishes for the route: the composer blocks with that text instead of
     // sending a request the adapter answers with the same refusal, one durable
     // message later.
-    const refusal = catalog.value.groups
-      .find(group => group.id === current.provider)
-      ?.models.find(model => model.id === current.model)
-      ?.unavailable
+    const refusal = current === undefined
+      ? undefined
+      : catalog.value.groups
+        .find(group => group.id === current.provider)
+        ?.models.find(model => model.id === current.model)
+        ?.unavailable
     this.store.set({
-      current,
+      current: current ?? null,
       ...retainedEffort === undefined ? {} : { retainedEffort },
-      routable: refusal === undefined && catalog.value.routableProviders.includes(current.provider),
+      routable: refusal === undefined && current !== undefined
+        && catalog.value.routableProviders.includes(current.provider),
       ...refusal === undefined ? {} : { unavailableReason: refusal },
       groups: catalog.value.groups,
       failures: catalog.value.failures,

@@ -27,24 +27,24 @@ id: 2026-11-18-thinking-cap-auto-continue
 baseline: false
 changes:
   - root: "event:agent/inbox/spliced"
-    previous: "2026-11-19-cua-input-notices"
-    after: "1c3268e7ef74bd59a6bf574494d18bc4041272b12c61582d3970345bc16df93c"
+    previous: "2026-11-24-todo-reminder-source"
+    after: "b2af58c0d0747b47a1998f5072752a574b592bf82df375f320637cec401c046e"
     decision: same-version
   - root: "event:developer/message"
-    previous: "2026-11-19-cua-input-notices"
-    after: "e07afabe760ba54dfc26e6e4efd47e2cb886e0943e5251dd0821f5c932e1f14d"
+    previous: "2026-11-24-todo-reminder-source"
+    after: "bae30ec6ff91d44ed6b8dfa2991c6e05088902a3e422a05aa0e096589d9067f7"
     decision: same-version
   - root: "event:session/thinking-cap-auto-continue"
     previous: null
     after: "dd91d27c73c092df79ec5a54b350165a702d40a62ec248d7fedead5ffaa27973"
     decision: same-version
   - root: "event:session/title-llm-request"
-    previous: "2026-11-19-cua-input-notices"
-    after: "e598e9d3d4f314ed210bad0aaea57e76d613bd90695c10aa877443ee4b0c17ca"
+    previous: "2026-11-24-todo-reminder-source"
+    after: "9e778c46c1b972f1b8cda73e723bdabb890f700810737ccb330ed2b573ea37d6"
     decision: same-version
   - root: "event:user/message"
-    previous: "2026-11-19-cua-input-notices"
-    after: "6848caacca8b74da207b24d9e4753ebdaf9352cf414177b8121fd0142c472f53"
+    previous: "2026-11-24-todo-reminder-source"
+    after: "17848da050e3dcae737c7769e527d11974e4fd21231cd26566cbad289e70358b"
     decision: same-version
 ```
 

@@ -1,7 +1,7 @@
 /** Overlay copy when `?session=` does not name a listed Session. */
 
 import type { ReactNode } from 'react'
-import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from './locales.ts'
 import css from './UnknownSessionHint.module.css'

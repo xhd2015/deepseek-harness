@@ -471,6 +471,7 @@ describe('ModelSelect reasoning effort', () => {
     }))
     const select = vi.fn().mockResolvedValue(true)
     render(<ModelSelect
+      {...responsiveHooks()}
       locked={false}
       available
       directory={directory}

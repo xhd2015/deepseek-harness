@@ -1143,7 +1143,7 @@ export function WorkspaceBrowser({
   const revealedSession = useRef<SessionId | undefined>(undefined)
   useEffect(() => {
     if (groupBy !== 'workspace' || normalizedQuery !== '' || !workspaceReady || panelActive) return
-    const opened = mainSessionId
+    const opened = currentRowId
     if (opened === undefined || revealedSession.current === opened) return
     revealedSession.current = opened
     const groupKey = owningGroupKey(workspaces, opened)
@@ -1152,7 +1152,7 @@ export function WorkspaceBrowser({
     actions.setGroupExpanded,
     groupBy,
     groupExpansion,
-    mainSessionId,
+    currentRowId,
     normalizedQuery,
     panelActive,
     workspaceReady,
