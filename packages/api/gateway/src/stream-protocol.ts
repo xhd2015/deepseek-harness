@@ -2,6 +2,7 @@
 
 import type { Branded } from '@deepseek-ai/dsh-brand'
 import { isRemoteJsonValue } from '@deepseek-ai/dsh-typert-protocol'
+import { hasPlainPrototype } from '@deepseek-ai/dsh-util-values'
 
 /** Exact WebSocket route carrying every Typert Remote stream. */
 export const REMOTE_STREAM_MUX_PATH = '/api/remote.mux'
@@ -11,6 +12,9 @@ export const REMOTE_EVENT_STREAM_ENDPOINT = '$events'
 
 /** Gateway-internal unary endpoint returning one Client Remote Event outcome. */
 export const REMOTE_EVENT_RESULT_ENDPOINT = '$events/result'
+
+/** Gateway-internal logical stream carrying exactly one unary Remote result. */
+export const REMOTE_UNARY_STREAM_ENDPOINT = '$invoke'
 
 /** Empty standard Remote payload used to open the forwarded-event stream. */
 export const REMOTE_EVENT_STREAM_PAYLOAD = { args: {} } as const
@@ -332,9 +336,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (!isRecord(value)) return false
-  const prototype: unknown = Object.getPrototypeOf(value)
-  return prototype === Object.prototype || prototype === null
+  return hasPlainPrototype(value) && !Array.isArray(value)
 }
 
 function exactKeys(value: Record<string, unknown>, expected: readonly string[]): boolean {

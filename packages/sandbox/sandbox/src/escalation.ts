@@ -1,7 +1,7 @@
 /**
  * The escalation vocabulary and choreography shared by every sandbox-enforcing
  * tool family (`@deepseek-ai/dsh-tool-bash`, `@deepseek-ai/dsh-tool-fs`): the
- * strictly-wider ladder, the argument-pairing validation, the model-facing
+ * widening ladder, the argument-pairing validation, the model-facing
  * denial/hint markers, and {@link approveEscalation} — the ordered fail-closed
  * sequence that resolves a `sandbox_permissions` request through a
  * user-approval channel BEFORE anything executes. One home keeps the two
@@ -24,7 +24,7 @@ import type { SandboxMode } from './index.ts'
 /**
  * Every {@link SandboxEscalationError} code:
  * - `SANDBOX_ESCALATION_INVALID_ARGUMENT` — the escalation fields are unpaired, the justification is blank, or the
- *   target is not strictly wider than the call's effective mode; the model corrects the request.
+ *   target or the call's effective mode is not a sandbox mode; the model corrects the request.
  * - `SANDBOX_ESCALATION_UNAVAILABLE` — the composition cannot ask for approval: no approval service, no calling Agent,
  *   or no approval channel.
  * - `SANDBOX_ESCALATION_REJECTED` — the user declined the escalation; the operation stays denied.
@@ -77,15 +77,70 @@ export const WIDER_MODES: Record<string, readonly SandboxMode[]> = {
 export const ESCALATION_TARGETS: readonly SandboxMode[] = ['workspace-write', 'danger-full-access']
 
 /**
- * Validate the escalation argument pairing a tool schema cannot express:
- * `sandbox_permissions` and `justification` travel together — an approval
- * prompt without a reason, or a reason driving nothing, is a malformed ask —
- * and the justification must be a non-empty sentence.
- * A violation throws {@link SandboxEscalationError} `SANDBOX_ESCALATION_INVALID_ARGUMENT`.
+ * Whether a call whose effective mode is `effectiveMode` can escalate TO
+ * `requestedMode` — the strictly-wider test {@link approveEscalation} enforces
+ * and {@link validateEscalationArgs} reports, so the ladder has one home.
+ * @param requestedMode - the mode the call asked for.
+ * @param effectiveMode - the mode the call would otherwise run under.
+ * @returns true when the request strictly widens the call's mode.
+ */
+export function isStrictlyWider(requestedMode: string, effectiveMode: SandboxMode): boolean {
+  return (WIDER_MODES[effectiveMode] ?? []).includes(requestedMode as SandboxMode)
+}
+
+/**
+ * The verbatim text for an escalation ask that cannot widen the call's mode.
+ * Reached only when the ask was supplied with a reason and the tool could not
+ * judge it against a standing mode; a judged ask this call cannot widen is
+ * IGNORED instead (see {@link validateEscalationArgs}).
+ * @param requestedMode - the mode the call asked for.
+ * @param effectiveMode - the mode the call already runs under.
+ * @returns the error to throw before anything executes.
+ */
+function notWiderError(requestedMode: string, effectiveMode: SandboxMode): SandboxEscalationError {
+  return new SandboxEscalationError(
+    `unsupported sandbox escalation from "${effectiveMode}" to "${requestedMode}"`,
+    'SANDBOX_ESCALATION_INVALID_ARGUMENT',
+  )
+}
+
+/**
+ * Format the result marker for an escalation request that cannot widen a call.
+ * @param requestedMode - mode named by the request.
+ * @param effectiveMode - mode under which the call ran.
+ * @returns model-visible marker that reports the ignored request and effective mode.
+ */
+export function escalationIgnoredMarker(requestedMode: string, effectiveMode: SandboxMode): string {
+  return `[sandbox: escalation to "${requestedMode}" ignored — this call ran at "${effectiveMode}" mode]`
+}
+
+/**
+ * Validate the escalation arguments a call supplied, judged against the mode it
+ * would otherwise run under.
+ *
+ * An ask that cannot widen this call's mode is IGNORED, not refused: the call
+ * runs under its standing policy and the result names the ignored mode
+ * ({@link escalationIgnoredMarker}). Declared properties are not intent — a
+ * model that emits every property of a tool schema asks for escalation on every
+ * call, and refusing those makes the call impossible rather than informative.
+ * An ask that COULD widen the call still needs its pairing: a request without a
+ * reason, a reason driving nothing, or a blank reason is refused.
  * @param sandboxPermissions - the raw `sandbox_permissions` argument, if given.
  * @param justification - the raw `justification` argument, if given.
+ * @param effectiveMode - the mode this call runs under, when the tool resolved
+ *   one; it decides whether the ask could widen the call at all.
+ * @returns `'ignored'` when the ask cannot widen this call, else `undefined`
+ *   for a call with no ask or one that may proceed to approval.
+ * @throws Error naming the malformed pairing of a grantable ask.
  */
-export function validateEscalationArgs(sandboxPermissions: string | undefined, justification: string | undefined): void {
+export function validateEscalationArgs(
+  sandboxPermissions: string | undefined,
+  justification: string | undefined,
+  effectiveMode?: SandboxMode,
+): 'ignored' | undefined {
+  if (sandboxPermissions !== undefined && effectiveMode !== undefined && !isStrictlyWider(sandboxPermissions, effectiveMode)) {
+    return 'ignored'
+  }
   if (sandboxPermissions !== undefined && justification === undefined) {
     throw new SandboxEscalationError('invalid escalation: sandbox_permissions requires a justification', 'SANDBOX_ESCALATION_INVALID_ARGUMENT')
   }
@@ -95,6 +150,7 @@ export function validateEscalationArgs(sandboxPermissions: string | undefined, j
   if (justification !== undefined && justification.trim().length === 0) {
     throw new SandboxEscalationError('invalid justification: expected a non-empty sentence', 'SANDBOX_ESCALATION_INVALID_ARGUMENT')
   }
+  return undefined
 }
 
 /**
@@ -189,16 +245,17 @@ export interface EscalationRequest {
   requestedMode: string
   /** The model's one-sentence reason, shown verbatim to the user inside the audit reason. */
   justification: string
-  /** The call's effective mode (session override ?? composition default); repeating it needs no approval. */
+  /** The call's effective mode (session override ?? composition default); requesting it or a weaker mode needs no approval. */
   effectiveMode: SandboxMode
   /** The family's noun for the escalated action in user-facing texts (`command` for bash, `operation` for fs). */
   subject: string
 }
 
 /**
- * Resolve a sandbox permission request before execution. Repeating the call's
- * effective mode returns it without approval. A strictly wider mode requires
- * approval and applies only to this call. Narrower or unsupported targets,
+ * Resolve a sandbox permission request before execution. The sandbox never
+ * narrows a call: a target that is the call's effective mode or weaker is a
+ * no-op that returns the effective mode without approval. A strictly wider
+ * mode requires approval and applies only to this call. Unknown modes,
  * missing approval services or agents for widening, and non-grant outcomes
  * throw {@link SandboxEscalationError} before execution; a `cancelled`
  * outcome while `approval.signal` is aborted rethrows the signal's reason.
@@ -208,15 +265,12 @@ export interface EscalationRequest {
  */
 export async function approveEscalation<A, C>(request: EscalationRequest, approval: EscalationApproval<A, C>): Promise<SandboxMode> {
   const { requestedMode: mode, effectiveMode, justification, subject } = request
-  if (mode === effectiveMode) return effectiveMode
-  // Strict widening is an EXECUTION check against the call's effective mode —
+  if (mode === effectiveMode || (WIDER_MODES[mode] ?? []).includes(effectiveMode)) return effectiveMode
+  // Widening is an EXECUTION check against the call's effective mode —
   // deliberately not a schema constraint (the enum is the closed target
   // vocabulary; the effective mode is per-call truth).
-  if (!(WIDER_MODES[effectiveMode] ?? []).includes(mode as SandboxMode)) {
-    throw new SandboxEscalationError(
-      `sandbox escalation to "${mode}" is not strictly wider than this call's current "${effectiveMode}" mode`,
-      'SANDBOX_ESCALATION_INVALID_ARGUMENT',
-    )
+  if (!isStrictlyWider(mode, effectiveMode)) {
+    throw notWiderError(mode, effectiveMode)
   }
   if (approval.approver === undefined) {
     throw new SandboxEscalationError(

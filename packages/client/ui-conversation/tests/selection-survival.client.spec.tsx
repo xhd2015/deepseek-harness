@@ -3,7 +3,7 @@
 import { beforeEach, describe, expect, it, onTestFinished } from 'vitest'
 import { SlotTestRuntime } from '@deepseek-ai/dsh-client-test-runtime'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { createConversationStore } from '../src/client/stores.ts'
 
 const sid = (value: string): SessionId => value as SessionId
@@ -97,7 +97,7 @@ describe('Conversation state survives on its store seat', () => {
     expect(replacement.binding).toBe(b.runtime.sessions.binding(sid('s1')))
     const reborn = storeFor(b, 'conversation.session', replacement)
     expect(reborn).not.toBe(doomed)
-    expect(reborn.store.getSnapshot()).toEqual({ draft: 'to be buried', view: 'chat', viewRequest: null })
+    expect(reborn.store.getSnapshot()).toEqual({ draft: 'to be buried', draftDirty: true, view: 'chat', viewRequest: null })
     await b.runtime.dispose()
   })
 })

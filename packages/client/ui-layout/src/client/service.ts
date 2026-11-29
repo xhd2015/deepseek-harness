@@ -8,7 +8,7 @@
  * right-panel show/hide from ui-sidebar-right) — writes stay inside the
  * store's declared action set, shared with the root registration.
  */
-import type { BoundActions, HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
+import type { BoundActions, HostObservable } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { createLayoutStore } from './stores.ts'
 
@@ -41,6 +41,12 @@ export interface ILayout {
   beginNavigation(): AbortSignal
   /** Toggle the sidebar panel (closed ⟷ contract default width). */
   toggleSidebar(): void
+  /**
+   * Close the sidebar panel, leaving an already-closed frame unchanged.
+   * Applies the toggle's narrow/wide branches: a narrow frame drops its
+   * expansion override, a wide frame clears the width preference.
+   */
+  collapseSidebar(): void
   /**
    * Report the right panel's presentation without changing its expanded state.
    * @param track - whether the normal panel width reserves a grid track,
@@ -92,6 +98,11 @@ export class LayoutController implements ILayout {
   /** Toggle the sidebar panel (closed ⟷ contract default width). */
   toggleSidebar(): void {
     this.panels.toggleSidebar()
+  }
+
+  /** Close the sidebar panel without reopening one the user already closed. */
+  collapseSidebar(): void {
+    this.panels.collapseSidebar()
   }
 
   /** Report the right panel's track and fullscreen presentation. */

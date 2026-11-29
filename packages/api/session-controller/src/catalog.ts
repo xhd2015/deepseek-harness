@@ -3,7 +3,6 @@
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import type {} from '@deepseek-ai/dsh-settings'
-import type { LlmModelInfo } from '@deepseek-ai/dsh-llm'
 import type { Context } from '@deepseek-ai/cordis'
 import type {
   ModelCatalog,
@@ -26,6 +25,18 @@ export async function buildModelCatalog(
     try {
       const models = await ctx.llm.listModels(provider.id)
       const entries = await Promise.all(models.map(async (model) => {
+        // A refused model is listed from what the adapter already said about
+        // it: resolving its metadata would throw the same refusal here, and a
+        // per-provider catch would turn that into a group-level failure that
+        // hides the route's healthy models along with it.
+        if (model.unavailable !== undefined) {
+          return {
+            id: model.id,
+            name: model.name,
+            ...(model.description === undefined ? {} : { description: model.description }),
+            unavailable: model.unavailable,
+          }
+        }
         const resolved = await ctx.llm.resolveModelInfo(provider.id, model.id)
         const reasoning: ModelReasoning | undefined = resolved.reasoning === undefined
           ? undefined
@@ -79,15 +90,12 @@ export async function buildModelCatalog(
  * @returns whether the exact model is currently advertised as available.
  */
 export async function modelAvailable(ctx: Context, selection: ModelSelection): Promise<boolean> {
-  if (!ctx.llm.listProviders().some(provider => provider.id === selection.provider)) return false
-  let models: readonly LlmModelInfo[]
-  try { models = await ctx.llm.listModels(selection.provider) }
+  try { return await ctx.llm.isModelInCatalog(selection.provider, selection.model) }
   catch (error) {
     throw new RemoteError('session/model-unavailable',
       error instanceof Error ? error.message : String(error),
       { provider: selection.provider, model: selection.model })
   }
-  return models.some(model => model.id === selection.model)
 }
 
 /**

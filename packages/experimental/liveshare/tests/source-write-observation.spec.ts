@@ -6,6 +6,7 @@
  * cases are the policy's own answers rather than this host's substitute for them.
  */
 
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import {
   existsSync,
   mkdirSync,
@@ -38,7 +39,7 @@ import {
 } from '../src/host/fork-enforcement.ts'
 import type { ForkToolExecution } from '../src/host/fork-tool-guard.ts'
 import { executeOneTool } from './tool-call.ts'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 
 const testToolSignal = new AbortController().signal
 const session = 'session-shared'
@@ -86,6 +87,7 @@ function standInAgent(id: SessionId, cwd: string): Omit<Agent, 'ctx'> {
     inject: () => {},
     cancel: () => {},
     whenIdle: () => Promise.resolve(),
+    pause: () => false, resumePaused: () => false,
     runMaintenance: task => task(new AbortController().signal),
   }
 }
@@ -100,9 +102,10 @@ beforeEach(async () => {
 
   ctx = new Context()
   provideWorkingDirectoryFixture(ctx, root)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
-  await ctx.plugin(NativeToolExecutor)
+  await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(LocalFileSystem, { cwd: root })
   await ctx.plugin(FsPolicy)
   await ctx.plugin(ToolFs)

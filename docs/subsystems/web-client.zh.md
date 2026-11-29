@@ -25,7 +25,7 @@ Host 把组合后的 `WebBootGraph` 写入 `window.__DSH_BOOT__`，并在 parser
 
 Web boot kernel 创建模块系统、预取 `immediately` entry、挂载 vendored Cordis Loader，再创建图中的每个 entry。Cordis service injection 决定激活顺序；module graph 顺序只决定同步 import 能否被 materialize。完整 roster 到达 settled 状态且启动审计通过后（浏览器必需名单中的 entry 未激活会拒绝启动；其他未激活 entry 输出一条控制台警告），`ui-renderer` hydrate 不依赖框架的 boot DOM，并调用唯一一次 context 级 `renderSlot('root')`。[Client Modules](client-modules.zh.md)负责 graph、bundle route、cache revision 与 loader 细节。
 
-模块构造时将启动载体原有的脚本加载器绑定为自身 Main 环境；可选 Realm 提供方不会增加启动阶段。Modules 保存可选的元信息生产函数并发布模块记录变化；[UI Renderer](../../packages/client/ui-renderer/README.zh.md) 求值样式描述并持有其主文档安装。资源生命周期是模块级，而不是 Slot 或组件挂载协议。
+Modules 使用启动载体的脚本加载器执行 Main Realm 的脚本。只有启动图中请求了[脚本隔离](../../packages/client/modules/README.zh.md#script-isolated-packages)时，才会先激活 Realm 提供方，再加载其余条目。Modules 保存可选的元信息生产函数并发布模块记录变化；[UI Renderer](../../packages/client/ui-renderer/README.zh.md) 求值样式描述并持有其主文档安装。资源生命周期是模块级，而不是 Slot 或组件挂载协议。
 
 ## Remote 通信
 
@@ -48,6 +48,8 @@ Connection 拥有请求 URL 解析、request correlation、`/api` carrier、trus
 - 每个 `Session` 拥有一段由 `SessionEventLikeEntry` value 表示的连续逻辑 event window、pagination、follow、prompt/control state 与供 adapter 消费的 observable snapshot。
 
 持久 event 路径打开 `follow()`，其首帧包含当前 header、tail page、cursor 与完整 projection baseline。历史 record 带有显式 `event` 或 `chunks` 判别字段和字段对齐的内部 `event`；journal 先校验每条 record 的逻辑 seq 闭区间，Client 再直接把这些 record 保留为 `SessionEventLikeEntry`，无需逐 record 转换。每个物理 generation 都根据该 snapshot 原子替换保留窗口，随后按 seq append 标准实时 event。`page()` 只用于更早历史与 gap repair。瞬态 control stream 每代以完整 baseline 开始，随后应用 projection update。
+
+Session Controller 的 `session/getDraft` 与 `session/setDraft` 方法读取和替换持久输入框文本，不激活 Agent，也不添加会话记录事件。[Session Controller](../../packages/api/session-controller/README.zh.md) 负责草稿 API 与存储规则；[UI Conversation](../../packages/client/ui-conversation/README.zh.md) 负责浏览器恢复与串行同步。
 
 ### Workspaces
 
@@ -110,7 +112,7 @@ Web 和桌面端共享[代码工作工具偏好](../../packages/client/ui-settin
 
 功能插件包可以通过 `import type` 共享声明；不得运行时导入或转发另一个功能插件的值。跨包行为使用注入的 Cordis service，跨包 UI 使用 Slots。特定 target 的 Conversation Definition、projection helper 与最终 view data 留在所属 target 包中，即使 Chat 和 Trajectory 有意实现平行逻辑。
 
-共享运行时值需要一个职责收窄、没有功能生命周期的静态 owner，例如 `client/store`、`ui-primitives` 或浏览器安全的 util 包。Transport 与生成 API assembly 可以导入运行时 contribution，因为组装同一个 protocol 正是它们的显式职责。功能包可以通过 `dsh.client.external` 请求 `packages/api/` 下某一行的运行时值，但不能请求另一个功能插件的行。
+共享运行时值需要一个职责收窄、没有功能生命周期的静态 owner，例如 `client/store` 或浏览器安全的 util 包。动态插件包 `ui-slots`、`ui-primitives`、`ui-dockkit` 的 `/client` 实体导出由其他 bundle 通过它们在模块表中的行 require，是会逐步缩减的历史例外。Transport 与生成 API assembly 可以导入运行时 contribution，因为组装同一个 protocol 正是它们的显式职责。功能包可以通过 `dsh.client.external` 请求 `packages/api/` 下某一行的运行时值，但不能请求另一个功能插件的行。
 
 根据所添加的扩展查阅四篇详细参考：
 

@@ -6,6 +6,7 @@ import type {
   AssistantBlock,
   AssistantMessageNode,
   ConversationLocation,
+  EffectiveSystemSection,
   RequestInspectionSnapshot,
   RequestPromptChange,
   RequestView,
@@ -97,6 +98,7 @@ type OrderedLayoutEntry =
     seq: number
     request?: AssistantRequestView
     systemPrompt?: string
+    systemSections?: readonly EffectiveSystemSection[]
     change: RequestPromptChange
   }
   | {
@@ -261,7 +263,11 @@ export function deriveTrajectoryLayout(
   const entries: OrderedLayoutEntry[] = [
     ...(input.systemPrompts ?? []).map(prompt => ({
       kind: 'system' as const, seq: prompt.seq, systemPrompt: prompt.text,
-      change: { seq: prompt.seq, time: prompt.time, kind: prompt.update ? 'system' as const : 'initial' as const },
+      ...(prompt.sections === undefined ? {} : { systemSections: prompt.sections }),
+      change: {
+        seq: prompt.seq, time: prompt.time, kind: prompt.update ? 'system' as const : 'initial' as const,
+        ...(prompt.message === undefined ? {} : { message: prompt.message }),
+      },
     })),
     ...nodes.map((node, nodeIndex) => ({
       kind: 'node' as const,
@@ -334,9 +340,10 @@ export function deriveTrajectoryLayout(
           sourceSeq: change.seq,
           ...(request?.prompt === undefined ? {} : { promptDetail: request.prompt }),
           ...(entry.systemPrompt === undefined ? {} : { systemPromptDetail: entry.systemPrompt }),
-          ...(change.previous === undefined
-            ? {}
-            : { previousPromptDetail: change.previous }),
+          ...(entry.systemSections === undefined ? {} : { systemSectionsDetail: entry.systemSections }),
+          ...(change.previous === undefined ? {} : { previousPromptDetail: change.previous }),
+          ...(change.rebuilt === true ? { promptRebuilt: true } : {}),
+          ...(change.message === undefined ? {} : { promptMessageDetail: change.message }),
           timeSeconds: 0,
           startedAt: finiteTime(change.time),
         },
@@ -729,24 +736,31 @@ function expandAssistant(
     .map(block => block.kind === 'text' ? block.text : '')
     .join('\n\n')
   const thinkingText = node.blocks
-    .filter(block => block.kind === 'reasoning' && (!streaming || block.text !== ''))
+    .filter(block => block.kind === 'reasoning' && block.encrypted !== true && (!streaming || block.text !== ''))
     .map(block => block.kind === 'reasoning' ? block.text : '')
     .join('\n\n')
+  // An encrypted-only replay has no text to show, so the row still needs a label.
+  const encryptedCount = node.blocks.filter(block => block.kind === 'reasoning' && block.encrypted === true).length
+  const thinkingShown = thinkingText !== ''
+    ? thinkingText
+    : encryptedCount === 0
+      ? ''
+      : t(encryptedCount === 1 ? 'layout.encryptedReasoning' : 'layout.encryptedReasoningCount', { count: encryptedCount })
   const message: TrajectoryCellProps = {
     index: ++index,
     recordId: `assistant\u0000${node.turn}\u0000${node.step}`,
     kind: 'message',
     sourceSeq: node.seq,
-    text: messageText !== '' || thinkingText !== ''
+    text: messageText !== '' || thinkingShown !== ''
       ? ''
       : summarizeAssistantActivity(node.blocks, t),
     ...(messageText !== ''
       ? { previewMarkdown: messageText }
-      : thinkingText !== ''
-        ? { previewMarkdown: thinkingText }
+      : thinkingShown !== ''
+        ? { previewMarkdown: thinkingShown }
         : {}),
     ...(messageText !== '' ? { outputDetail: messageText } : {}),
-    ...(thinkingText !== '' ? { thinkingDetail: thinkingText } : {}),
+    ...(thinkingShown !== '' ? { thinkingDetail: thinkingShown } : {}),
     sourceBlocks: node.blocks.map(block => assistantSourceBlock(block)),
     ...(node.interrupted === true ? { isError: true } : {}),
     timeSeconds: messageDuration,
