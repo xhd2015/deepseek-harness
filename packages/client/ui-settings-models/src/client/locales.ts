@@ -119,6 +119,7 @@ export const en = {
   modelReasoningAdd: 'Add level',
   modelReasoningRemove: 'Delete level',
   modelReasoningOffValuePlaceholder: 'Turns reasoning off',
+  modelRefusal: 'Not served',
   addModel: 'Add model',
   removeModel: 'Delete model',
   modelsEmpty: 'No models will be shown in the selector. Unlisted IDs can still be sent directly.',
@@ -300,6 +301,7 @@ export const zh: { [Key in keyof typeof en]: string } = {
   modelReasoningAdd: '添加档位',
   modelReasoningRemove: '删除档位',
   modelReasoningOffValuePlaceholder: '关闭思考',
+  modelRefusal: '未提供服务',
   addModel: '添加模型',
   removeModel: '删除模型',
   modelsEmpty: '模型选择器中将不显示任何模型；目录外 ID 仍可直接发送。',
@@ -361,6 +363,7 @@ export const zh: { [Key in keyof typeof en]: string } = {
 
 /** Japanese copy, checked against the English keys. */
 export const ja = {
+  modelRefusal: '未提供',
   'nav': 'モデル',
   'deepSeekAccount': 'DeepSeekアカウント',
   'title': 'モデル',
@@ -539,6 +542,7 @@ export const ja = {
 
 /** Spanish dictionary, checked against the English keys. */
 export const es = {
+  modelRefusal: 'No servido',
   nav: 'Modelos',
   deepSeekAccount: 'Cuenta DeepSeek',
   title: 'Modelos',
@@ -717,6 +721,7 @@ export const es = {
 
 /** French dictionary, checked against the English keys. */
 export const fr = {
+  modelRefusal: 'Non servi',
   nav: 'Modèles',
   deepSeekAccount: 'Compte DeepSeek',
   title: 'Modèles',
@@ -895,6 +900,7 @@ export const fr = {
 
 /** German dictionary, checked against the English keys. */
 export const de = {
+  modelRefusal: 'Nicht angeboten',
   nav: 'Modelle',
   deepSeekAccount: 'DeepSeek-Konto',
   title: 'Modelle',
@@ -1073,6 +1079,7 @@ export const de = {
 
 /** Russian dictionary, checked against the English keys. */
 export const ru = {
+  modelRefusal: 'Не обслуживается',
   nav: 'Модели',
   deepSeekAccount: 'DeepSeek Аккаунт',
   title: 'Модели',
@@ -1251,6 +1258,7 @@ export const ru = {
 
 /** Portuguese dictionary, checked against the English keys. */
 export const pt = {
+  modelRefusal: 'Não servido',
   nav: 'Modelos',
   deepSeekAccount: 'DeepSeek Conta',
   title: 'Modelos',
