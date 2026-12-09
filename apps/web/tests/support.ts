@@ -4,7 +4,7 @@ import { createServer } from 'node:net'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { Browser, Locator, Page, Request } from 'playwright'
+import type { Browser, BrowserContext, Locator, Page, Request } from 'playwright'
 import { expect, vi, type MockInstance } from 'vitest'
 import type { RegionRect } from '@deepseek-ai/dsh-client-web/src/window-drag/regions.ts'
 
@@ -207,7 +207,9 @@ export async function pinBrowserClock(page: Page): Promise<void> {
 }
 
 /**
- * Open the standard browser-test page advertising English before client boot.
+ * Open the standard browser-test context advertising English before client
+ * boot. Scenarios that need several pages sharing one browser session (they
+ * must, for a cookie established by the token exchange) open each page here.
  * This keeps role locators and goldens deterministic while leaving the Host
  * settings document free to override the provisional browser-derived locale;
  * scenarios asserting the Chinese surface advertise
@@ -215,6 +217,16 @@ export async function pinBrowserClock(page: Page): Promise<void> {
  * the recorded Web user-source timezone independently of the host timezone.
  * The page {@link startWithSessionPanelHidden | starts with the Session panel hidden} and
  * {@link startWithComposerPresetNoticeDismissed | with the composer preset notice dismissed}.
+ * @param browser - Playwright browser owning the context.
+ * @param height - Viewport height; width is fixed to the lane baseline.
+ * @returns the initialized context.
+ */
+export async function newEnglishContext(browser: Browser, height = 1000): Promise<BrowserContext> {
+  return await browser.newContext({ viewport: { width: 1680, height }, locale: 'en-US', timezoneId: 'Asia/Shanghai' })
+}
+
+/**
+ * Open the standard browser-test page (see {@link newEnglishContext}).
  * @param browser - Playwright browser owning the page.
  * @param height - Viewport height; width is fixed to the lane baseline.
  * @param options - `composerPresetNotice: 'pending'` leaves that notice for a scenario about it.
@@ -225,7 +237,7 @@ export async function newEnglishPage(
   height = 1000,
   options: { readonly composerPresetNotice?: 'pending' } = {},
 ): Promise<Page> {
-  const page = await browser.newPage({ viewport: { width: 1680, height }, locale: 'en-US', timezoneId: 'Asia/Shanghai' })
+  const page = await (await newEnglishContext(browser, height)).newPage()
   await startWithSessionPanelHidden(page)
   if (options.composerPresetNotice !== 'pending') await startWithComposerPresetNoticeDismissed(page)
   return page
