@@ -489,6 +489,7 @@ describe('dsh-tool-workflow', () => {
         inbox: createInboxStub(), status: 'idle', ctx,
         send: () => {}, followup: () => {}, steer: () => {}, inject: () => {}, cancel: () => {},
         runMaintenance: task => task(new AbortController().signal), whenIdle: () => Promise.resolve(),
+        pause: () => false, resumePaused: () => false,
       }
       await registerTestAgent(ctx, parent)
       return { ctx, engine, parent, session }
@@ -722,6 +723,7 @@ describe('dsh-tool-workflow', () => {
         inbox: createInboxStub(), status: 'idle', ctx,
         send: () => {}, followup: () => {}, steer: () => {}, inject: () => {}, cancel: () => {},
         runMaintenance: task => task(new AbortController().signal), whenIdle: () => Promise.resolve(),
+        pause: () => false, resumePaused: () => false,
       }
       await registerTestAgent(ctx, parent)
 
