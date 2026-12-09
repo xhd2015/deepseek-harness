@@ -5,21 +5,33 @@ import * as AppBoot from '@deepseek-ai/dsh-app-boot'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { createLaunchEnvironmentSnapshot, DSH_LAUNCH_ENVIRONMENT_KEY } from '@deepseek-ai/dsh-launch-environment'
 import type { WebServer } from '@deepseek-ai/dsh-host-webserver'
-import { apply, type Config, internals } from '../src/index.ts'
+import { apply, type Config } from '../src/index.ts'
 
-const originalOpen = internals.openBrowser
-afterEach(() => { internals.openBrowser = originalOpen; vi.restoreAllMocks() })
+afterEach(() => { vi.restoreAllMocks() })
 
 async function setup(options: { origin?: string; ssh?: 'SSH_CONNECTION' | 'SSH_TTY'; settle?: () => Promise<void> } = {}) {
   const ctx = new Context()
+  // The browser handoff and the listen record belong to the fork's webOpen
+  // service; this case supplies them so the upstream startup path stays testable
+  // without mounting the fork plugin.
+  const open = vi.fn<(url: string, signal?: AbortSignal) => Promise<void>>().mockResolvedValue(undefined)
+  ctx.provide('webOpen', {
+    openBrowser: open,
+    publishListenRecord: () => {},
+    clearListenRecord: () => {},
+  } as never)
   onTestFinished(() => ctx.fiber.dispose())
   ctx.provide(DSH_LAUNCH_ENVIRONMENT_KEY, createLaunchEnvironmentSnapshot([
     { source: 'process', values: options.ssh === undefined ? {} : { [options.ssh]: 'remote-launch' } },
     { source: 'project-env', path: '/project/.env', values: { SSH_TTY: 'project-setting' } },
   ]))
   if (options.settle !== undefined) ctx.provide('loader', { await: options.settle, entries: () => [], root: { data: [] } } as never)
-  const server: Pick<WebServer, 'host' | 'protocol' | 'registerFallback'> = {
-    host: '127.0.0.1', protocol: 'http:', registerFallback: () => () => {},
+  const server: Pick<WebServer, 'host' | 'protocol' | 'registerFallback' | 'getOrigin'> = {
+    host: '127.0.0.1',
+    protocol: 'http:',
+    registerFallback: () => () => {},
+    // The startup record pairs the opened entry with the local origin.
+    getOrigin: () => 'http://127.0.0.1:3080',
   }
   ctx.provide('webServer', server as WebServer)
   const baseUrl = () => options.origin ?? 'http://127.0.0.1:3080/'
@@ -27,8 +39,6 @@ async function setup(options: { origin?: string; ssh?: 'SSH_CONNECTION' | 'SSH_T
   const removeEntry = ctx.on('webserver/entry-url', (url, entries) => { entries.push({ label: 'dsh web', url: auth.authenticatedUrl(url), open: true }) })
   const log = vi.spyOn(console, 'log').mockImplementation(() => {})
   const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-  const open = vi.fn<(url: string) => Promise<void>>().mockResolvedValue(undefined)
-  internals.openBrowser = open
   return { ctx, auth, log, error, open, baseUrl, removeEntry }
 }
 
@@ -109,10 +119,9 @@ it.each(['disposed', 'unavailable'] as const)('does not publish when startup bec
 })
 
 it('joins a cancelled browser handoff without reporting it as a launch failure', async () => {
-  const { ctx, baseUrl, error } = await setup()
+  const { ctx, baseUrl, error, open } = await setup()
   const handoff = Promise.withResolvers<undefined>()
-  const open = vi.fn<typeof internals.openBrowser>(() => handoff.promise)
-  internals.openBrowser = open
+  open.mockImplementation(async () => { await handoff.promise })
   let disposing: Promise<void> | undefined
   try {
     const plugin = ctx.plugin({ apply(scope: Context) { publishStartup(scope, { printUrl: false, openBrowser: true }, baseUrl) } })
@@ -229,7 +238,7 @@ it('prints all contributed entries and opens only the first eligible entry', asy
     'dsh web: opening the default browser; pass --no-open to disable',
   ])
   expect(open).toHaveBeenCalledOnce()
-  expect(open).toHaveBeenCalledWith('https://web.test/?token=first', expect.any(AbortSignal))
+  expect(open).toHaveBeenCalledWith('https://web.test/?token=first', expect.any(AbortSignal), undefined)
 })
 
 it.each(['absent', 'not-openable'] as const)('does not invent a browser URL when entries are %s', async (mode) => {
