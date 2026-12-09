@@ -419,7 +419,11 @@ export function createRunCodeTransport(
         if (runtime.sandboxMode === undefined && (args.sandbox_permissions !== undefined || args.justification !== undefined)) {
           throw new ToolArgsError(['sandbox_permissions and justification are not available for this PTC runtime'])
         }
-        validateEscalationArgs(args.sandbox_permissions, args.justification)
+        // An ask this run's standing mode cannot widen is ignored: the program
+        // runs under the standing policy and no approval is requested.
+        const escalationIgnored = validateEscalationArgs(
+          args.sandbox_permissions, args.justification, standingPolicy?.mode,
+        ) === 'ignored'
         if (args.timeoutMs !== undefined && runtime.timeout === undefined) {
           throw new ToolArgsError(['timeoutMs is not available for this PTC runtime'])
         }
@@ -429,10 +433,9 @@ export function createRunCodeTransport(
         // Resolve the effective policy (including parent escalation) separately from `standingPolicy`
         // so PtcCalls cancellation checks compare against Session mode changes rather than inherited grants.
         let callPolicy = standingPolicy === undefined ? undefined : resolveSandboxPolicy(ctx, exec, true)
-        if (args.sandbox_permissions !== undefined && args.justification !== undefined) {
+        if (!escalationIgnored && args.sandbox_permissions !== undefined && args.justification !== undefined) {
           const confined = callPolicy as SandboxExecutionPolicy
-          const request: EscalationRequest = {
-            requestedMode: args.sandbox_permissions,
+          const request: EscalationRequest = {            requestedMode: args.sandbox_permissions,
             justification: args.justification,
             effectiveMode: confined.mode,
             subject: 'program',
