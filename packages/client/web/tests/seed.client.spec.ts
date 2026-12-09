@@ -43,4 +43,27 @@ describe('Web shell seed', () => {
     await expect(seed(undefined)).rejects.toThrow(`web boot: ${STORE} must be built with staticLinked before shell assembly`)
     await expect(seed({ id: 'another', factory: () => ({}) })).rejects.toThrow('must be built with staticLinked')
   })
+
+  it('answers the same ids from source when the client-store carries no manifest', async () => {
+    const [CordisSource, ZodSource, ClientStore, { getSourceStaticModules }] = await Promise.all([
+      import('@deepseek-ai/cordis'),
+      import('zod'),
+      import('@deepseek-ai/dsh-client-store'),
+      import('../src/seed.ts'),
+    ])
+    const seeded = getSourceStaticModules()
+    expect(seeded.map(module => module.id)).toEqual(['@deepseek-ai/cordis', 'zod', STORE])
+    const require: ClientBundleRequire = Object.assign(
+      (specifier: string): unknown => { throw new Error(`a source seed requires no module, got ${specifier}`) },
+      {
+        async: (specifier: string): Promise<unknown> => Promise.reject(new Error(`a source seed requires no module, got ${specifier}`)),
+        asset: (reference: string): string => reference,
+      },
+    )
+    // The imported namespace itself, not a manifest the source build never emits.
+    expect(seeded[0]?.factory(require)).toBe(CordisSource)
+    expect(seeded[1]?.factory(require)).toBe(ZodSource)
+    expect(seeded[2]?.factory(require)).toBe(ClientStore)
+    expect(seeded.every(module => module.meta === undefined)).toBe(true)
+  })
 })
