@@ -83,6 +83,7 @@ function stubAgentForSession(session: SessionInterface, suppliedCtx?: Context): 
     cancel() {},
     runMaintenance: task => task(new AbortController().signal),
     whenIdle() { return Promise.resolve() },
+    pause: () => false, resumePaused: () => false,
   }
   const stub = {
     agent,

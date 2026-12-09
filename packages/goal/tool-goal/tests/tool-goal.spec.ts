@@ -101,6 +101,7 @@ async function stubAgent(rawId: string, supplied?: SessionInterface, suppliedCtx
     cancel() {},
     runMaintenance: task => task(new AbortController().signal),
     whenIdle() { return Promise.resolve() },
+    pause: () => false, resumePaused: () => false,
   }
   return { agent, session, inbox, setStatus(value) { status = value } }
 }
