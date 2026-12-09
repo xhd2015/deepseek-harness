@@ -245,4 +245,5 @@ describe('models initializeDefaultModel', () => {
       code: 'models/provider-models-unavailable', details: { provider: 'deepseek-account' },
     })
   })
+
 })

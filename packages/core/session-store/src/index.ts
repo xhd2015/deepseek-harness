@@ -31,6 +31,7 @@ import type {
   SessionConstructionOptions,
   SessionHeader,
   SessionId,
+  LogOnlyAppendOptions,
   SessionMessageProjection,
   SessionSurface,
   SurfaceEventType,
@@ -38,6 +39,7 @@ import type {
 } from '@deepseek-ai/dsh-session'
 import type { Session as SessionInterface, SessionStore as SessionStoreInterface } from '@deepseek-ai/dsh-session'
 import { SESSION_STATE_UNREGISTERED } from '@deepseek-ai/dsh-session-data'
+import { messageEditProjection } from '@deepseek-ai/dsh-session'
 import type { ReadonlySessionData, SessionData } from '@deepseek-ai/dsh-session-data'
 import { SurfaceManager } from './surface.ts'
 import { requestContextStateDefinition, requestHeaderStateDefinition } from './request-header.ts'
@@ -179,11 +181,16 @@ export function pluginRecordOf(event: SessionEvent): PluginRecord | undefined {
 function snapshotAppend(
   type: SessionEventType,
   data: SessionEventMap[SessionEventType] | undefined,
-  opts: SurfaceIntent | undefined,
+  opts: SurfaceIntent | LogOnlyAppendOptions | undefined,
   subject: string,
 ) {
-  const surfaceOp = opts?.surfaceOp
-  const sourceEventSeqs = opts?.sourceEventSeqs
+  // A log-only envelope carries `ignorable`; anything else is surface metadata,
+  // including a bare `sourceEventSeqs` that must still be validated.
+  const logOnly = opts !== undefined && 'ignorable' in opts
+  const intent: SurfaceIntent | undefined = logOnly ? undefined : opts as SurfaceIntent | undefined
+  const ignorable = logOnly && opts.ignorable
+  const surfaceOp = intent?.surfaceOp
+  const sourceEventSeqs = intent?.sourceEventSeqs
   const dataSnapshot = snapshotJsonValue(data)
   if (dataSnapshot === undefined) throw new Error(`${subject} carries non-JSON-serializable data`)
   const surface = snapshotJsonValue({
@@ -191,13 +198,16 @@ function snapshotAppend(
     ...surfaceOp === undefined ? {} : { surfaceOp },
   })
   if (surface === undefined) throw new Error(`${subject} carries non-JSON-serializable surface metadata`)
-  return { type, data: dataSnapshot, surface }
+  return { type, data: dataSnapshot, surface, ignorable }
 }
 
 /** Construct and validate one live event from detached inputs. */
 function createAppendEvent(snapshot: ReturnType<typeof snapshotAppend>, seq: SessionSeq): SessionEvent {
-  const { type, data, surface } = snapshot
-  const event = deepFreeze({ type, seq, time: Date.now(), data, ...surface } as SessionEvent)
+  const { type, data, surface, ignorable } = snapshot
+  const event = deepFreeze({
+    type, seq, time: Date.now(), data, ...surface,
+    ...ignorable ? { ignorable: true as const } : {},
+  } as SessionEvent)
   validateSessionEventData(event, `session event "${type}" at seq ${seq}`)
   return event
 }
@@ -362,12 +372,12 @@ export class Session implements SessionInterface {
   append<T extends SessionEventType>(
     type: T,
     data: SessionEventMap[T],
-    ...opts: T extends SurfaceEventType ? [opts: SurfaceIntent<T>] : []
+    ...opts: T extends SurfaceEventType ? [opts: SurfaceIntent<T>] : [opts?: LogOnlyAppendOptions]
   ): SessionEvent<T>
   append(
     type: SessionEventType | readonly SessionEventInput[],
     data?: SessionEventMap[SessionEventType],
-    ...opts: [opts?: SurfaceIntent]
+    ...opts: [opts?: SurfaceIntent | LogOnlyAppendOptions]
   ): SessionEvent | readonly SessionEvent[] {
     if (typeof type !== 'string') return this.#appendEvents(type)
     this.publicationEntry()
@@ -607,7 +617,13 @@ export class Session implements SessionInterface {
  */
 export class SessionStore extends Service implements SessionStoreInterface {
   private store = new Map<SessionId, SessionEntry>()
-  private readonly projections: SessionMessageProjection[] = []
+  /**
+   * Core-owned interpreters, always present. `message/edit` is a session
+   * capability rather than a plugin decision: a log containing one must load in
+   * every composition, or an edit written by one build would make that session
+   * unreadable in another.
+   */
+  private readonly projections: SessionMessageProjection[] = [messageEditProjection]
 
   get messageProjections(): readonly SessionMessageProjection[] {
     return this.projections
