@@ -56,6 +56,7 @@ async function liveAgent(ctx: Context, session: Session): Promise<Agent> {
     cancel() {},
     runMaintenance: task => task(new AbortController().signal),
     whenIdle() { return Promise.resolve() },
+    pause: () => false, resumePaused: () => false,
   }
   await registerTestAgent(ctx, agent)
   return agent
