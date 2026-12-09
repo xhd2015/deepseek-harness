@@ -14,7 +14,9 @@
     "src/assistant-stream.ts",
     "src/catalog.ts",
     "src/commands.ts",
+    "src/compacted-seed.ts",
     "src/control.ts",
+    "src/drafts.ts",
     "src/history.ts",
     "src/history/controller.ts",
     "src/history/listener.ts",
@@ -29,6 +31,9 @@
     "src/continuation.ts"
   ],
   "references": [
+    {
+      "path": "../../compaction/compaction"
+    },
     {
       "path": "../gateway/tsconfig.host.json"
     },
@@ -99,6 +104,9 @@
       "path": "../../skill/skill"
     },
     {
+      "path": "../../storage/storage-domain"
+    },
+    {
       "path": "../../subagent/subagent"
     },
     {
@@ -106,6 +114,9 @@
     },
     {
       "path": "../../util/values"
+    },
+    {
+      "path": "../../util/workspace-path"
     },
     {
       "path": "../../typert/protocol"
