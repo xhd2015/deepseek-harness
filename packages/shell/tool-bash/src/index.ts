@@ -119,14 +119,24 @@ function validateCommandArgs(args: BashToolArgs): void {
   }
 }
 
-function validateBashArgs(args: BashToolArgs, effectiveMode: SandboxMode | undefined, advertised: AdvertisedArgs): void {
+/**
+ * Check every argument a bash call carries, including whether its escalation ask
+ * can widen this call at all.
+ * @param args - the call's arguments.
+ * @param effectiveMode - the mode this call runs under, when resolved.
+ * @param advertised - which optional arguments this composition advertises.
+ * @returns `'ignored'` when the ask cannot widen this call, else undefined.
+ */
+function validateBashArgs(
+  args: BashToolArgs, effectiveMode: SandboxMode | undefined, advertised: AdvertisedArgs,
+): 'ignored' | undefined {
   validateCommandArgs(args)
   rejectUnadvertisedArgs(args, advertised)
   if (args.sandbox_permissions !== undefined && args.sandbox_permissions === effectiveMode) return
   const justification = args.sandbox_permissions === undefined && args.justification?.trim() === ''
     ? undefined
     : args.justification
-  validateEscalationArgs(args.sandbox_permissions, justification)
+  return validateEscalationArgs(args.sandbox_permissions, justification, effectiveMode)
 }
 
 function bashDescription(): string {
@@ -194,7 +204,7 @@ function resolveWorkdir(modelWorkdir: string | undefined, sessionCwd: string | u
 }
 
 /** Detach the executor DTO from readonly Service Definition types into plain JSON data. */
-function canonicalBashResult(result: ShellRunResult, cwd: string) {
+function canonicalBashResult(result: ShellRunResult, cwd: string, escalationIgnored = false) {
   const output = (stream: ShellRunResult['stdout']) => ({
     text: stream.text,
     truncated: stream.truncated,
@@ -217,6 +227,7 @@ function canonicalBashResult(result: ShellRunResult, cwd: string) {
         ...result.sandbox.runnerFailed !== undefined ? { runnerFailed: result.sandbox.runnerFailed } : {},
       },
     } : {},
+    ...escalationIgnored ? { escalationIgnored: true } : {},
   }
 }
 
@@ -583,18 +594,23 @@ export function apply(ctx: Context, config: Config = {}): void {
                     remote: { type: 'boolean' },
                   },
                 },
+                escalationIgnored: { type: 'boolean' },
               },
             },
           ],
         },
-        render: (_args, value) => {
-          if (value.kind === 'background') return [{ type: 'text', text: `started background job ${value.jobId}` }]
-          if (value.kind === 'promoted') return [{ type: 'text', text: renderPromoted(value) }]
-          return [{
-            type: 'text',
-            text: renderResult(value as { kind: 'foreground' } & ShellRunResult, escalationModes),
-          }]
-        },
+        render: (args, value) => [{
+          type: 'text',
+          text: value.kind === 'background'
+            ? `started background job ${value.jobId}`
+            : value.kind === 'promoted'
+              ? renderPromoted(value)
+              : renderResult(
+                value as { kind: 'foreground' } & ShellRunResult & { escalationIgnored?: boolean },
+                escalationModes,
+                args.sandbox_permissions,
+              ),
+        }],
         presentationMeta: (_args, value) => ({ cwd: value.cwd }),
       },
       host: 'bound',
@@ -602,8 +618,8 @@ export function apply(ctx: Context, config: Config = {}): void {
         if (exec.host !== undefined) return executeOnExecHost(args, exec, exec.host, jobs)
         // Description is display metadata; workdir defaults to the caller's session.
         const standingPolicy = resolveSandboxPolicy(exec)
-        validateBashArgs(args, standingPolicy?.mode, { escalation: escalationModes.length > 0, background: backgroundEnabled })
-        const approvedMode = args.sandbox_permissions !== undefined && args.justification !== undefined
+        const escalationIgnored = validateBashArgs(args, standingPolicy?.mode, { escalation: escalationModes.length > 0, background: backgroundEnabled }) === 'ignored'
+        const approvedMode = !escalationIgnored && args.sandbox_permissions !== undefined && args.justification !== undefined
           ? await approveBashEscalation(args.sandbox_permissions, args.justification, exec, standingPolicy)
           : undefined
         const policy = approvedMode === undefined
@@ -649,7 +665,7 @@ export function apply(ctx: Context, config: Config = {}): void {
           throw launchFailure(error, exec.signal)
         }
         if (result.aborted) throw toolAborted()
-        return { kind: 'foreground' as const, ...canonicalBashResult(result, spec.workdir) }
+        return { kind: 'foreground' as const, ...canonicalBashResult(result, spec.workdir, escalationIgnored) }
       },
       presentCall: presentBashCall,
       presentResult: presentBashResult,
