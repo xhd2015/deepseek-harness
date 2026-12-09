@@ -76,7 +76,8 @@ describe('web-app runtime glue', () => {
     const ctx = context()
     ctx.provide(DSH_LAUNCH_ENVIRONMENT_KEY, createLaunchEnvironmentSnapshot([{ source: 'process', values: {} }]))
     const log = vi.spyOn(console, 'log').mockImplementation(() => {})
-    const open = vi.spyOn(internals, 'openBrowser').mockResolvedValue(undefined)
+    const open = vi.fn<(url: string) => Promise<void>>().mockResolvedValue(undefined)
+    ctx.provide('webOpen', { openBrowser: open, publishListenRecord: () => {}, clearListenRecord: () => {} } as never)
     ctx.on('webserver/entry-url', (baseUrl, entries) => {
       entries.push({ label: 'dsh web', url: `${baseUrl}/?token=fixture`, open: true })
     })
@@ -87,7 +88,7 @@ describe('web-app runtime glue', () => {
     expect(open).toHaveBeenCalledTimes(enabled ? 1 : 0)
     if (enabled) {
       expect(log).toHaveBeenCalledWith('dsh web: http://127.0.0.1:4567/?token=fixture')
-      expect(open).toHaveBeenCalledWith('http://127.0.0.1:4567/?token=fixture', expect.any(AbortSignal))
+      expect(open).toHaveBeenCalledWith('http://127.0.0.1:4567/?token=fixture', expect.any(AbortSignal), undefined)
       await open.mock.results[0]!.value
     }
   })
