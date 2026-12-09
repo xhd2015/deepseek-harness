@@ -121,17 +121,22 @@ export class FsSandboxController {
   private async approvedMode(
     toolName: string, args: FsEscalationArgs, exec: ToolExecution, standingPolicy: SandboxExecutionPolicy | undefined,
   ): Promise<SandboxMode | undefined> {
-    if (args.sandbox_permissions !== undefined && args.sandbox_permissions === standingPolicy?.mode) return undefined
+    // A blank reason is an unused field, not a malformed one: the request then
+    // pairs no escalation, so the standing policy decides it.
     const justification = args.sandbox_permissions === undefined && args.justification?.trim() === ''
       ? undefined
       : args.justification
-    validateEscalationArgs(args.sandbox_permissions, justification)
-    if (args.sandbox_permissions === undefined || args.justification === undefined) return undefined
+    // An ask this call's standing mode cannot widen is ignored: the mutation
+    // runs under the standing policy and no approval is requested.
+    const escalationIgnored = validateEscalationArgs(
+      args.sandbox_permissions, justification, standingPolicy?.mode,
+    ) === 'ignored'
+    if (escalationIgnored || args.sandbox_permissions === undefined || justification === undefined) return undefined
     const target = exec.host
     return approveEscalation(
       {
         requestedMode: args.sandbox_permissions,
-        justification: args.justification,
+        justification,
         effectiveMode: (standingPolicy as SandboxExecutionPolicy).mode,
         subject: 'operation',
         ...target === undefined ? {} : { host: await this.selection.escalationHost(exec, target) },
