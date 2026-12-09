@@ -102,6 +102,8 @@ export async function scopedAgent(ctx: Context, session: Session, options: Agent
     followup: () => {}, steer: () => {}, inject: () => {}, send: () => {}, cancel() {},
     runMaintenance: task => task(new AbortController().signal),
     whenIdle: () => Promise.resolve(),
+    pause: () => false,
+    resumePaused: () => false,
   }
   // A scope inherits the dependency API of the plugin that mints it.
   await ctx.plugin(Object.assign((inner: Context) => { scoped = createScope(inner, value).ctx }, { inject: ['tools'] }))
