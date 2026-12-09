@@ -26,6 +26,33 @@ A form namespace is the local id of a uniquely addressed entry in the active pro
 
 Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnpm run verify-cordis-catalog` in doc-sync; regenerate with `pnpm run gen-cordis-catalog`) — the language sides differ only in locale-specific paired document paths. Signature blocks use a `ts cordis-catalog` fence and keep the original source JSDoc; dispatch modes are defined in the [primer](../cordis-primer.md#dispatch-modes), and the framework-inherited `ctx` API lives in [cordis-api/inherited.md](../cordis-api/inherited.md).
 
+<a id="ctxforkmodelcontroller--forkmodelcontroller"></a>
+
+### `ctx.forkModelController` — `ForkModelController`
+
+Endpoints this fork adds to the `models` namespace owned by the upstream controller.
+
+The Gateway resolves an endpoint by namespace and method across every Service, so a second Service on the same namespace keeps the wire names `models/selectDefaultModel` and `models/refreshModelCatalog` while the upstream controller keeps only its own endpoints.
+
+```ts cordis-catalog
+/**
+ * Persist the deployment default model without addressing a Session.
+ * @param request - provider, model, and optional reasoning effort.
+ * @returns the normalized selection after the default is durable.
+ */
+@Remote async selectDefaultModel(request: ModelCatalogSelection): Promise<{ selected: ModelCatalogSelection }>
+
+/**
+ * Re-read every provider's model listing before describing the catalog.
+ * @returns the refreshed provider-grouped catalog.
+ */
+@Remote async refreshModelCatalog(): Promise<ModelCatalog>
+```
+
+Types: [ModelCatalogSelection](session.md)
+
+Source: [`packages/xhd2015-fork/models-rpc/src/index.ts`](../../packages/xhd2015-fork/models-rpc/src/index.ts)
+
 <a id="ctxmodelcontroller--modelcontroller"></a>
 
 ### `ctx.modelController` — `ModelController`
