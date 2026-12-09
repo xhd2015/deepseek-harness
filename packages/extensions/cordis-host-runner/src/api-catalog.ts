@@ -725,9 +725,9 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         throws: ['{@link ManualCompactionError} for expected busy, agent-cancellation, changed-span, summarization/shrink, commit-stage, or persistence failures; an aborted request preserves its exact abort reason. Failed attempts remain visible in the log.'],
       },
       {
-        signature: 'abstract compactRegion( start: SessionSeq, end: SessionSeq, agent: CompactionAgentContext, signal?: AbortSignal, ): Promise<CompactionResult>',
+        signature: 'abstract compactRegion( start: SessionSeq, end: SessionSeq, agent: CompactionAgentContext, signal?: AbortSignal, budget?: CompactionBudget, ): Promise<CompactionResult>',
         description: 'Compact a balanced range of conversation nodes into a single summary node. The initial system node, when present, lies outside the selected range. `start` and `end` name an inclusive span by surface position, not numeric seq order; replacements can make visible seqs non-monotonic. Both edges must be balanced so assistant tool calls remain paired with their results. A model- backed implementation forwards cancellation and rejects active, missing, reversed, or unbalanced ranges. The target session is `agent.session`. Its replacement user message must use compactCheckpointSource with the transaction\'s `CompactionId`. Use toolPairingBalancedBefore and toolPairingBalancedAfter for the edge checks.',
-        parameters: [{ name: 'start', description: 'first surface seq, inclusive.' }, { name: 'end', description: 'last surface seq, inclusive.' }, { name: 'agent', description: 'context whose session is mutated and whose routing options guide summarization.' }, { name: 'signal', description: 'optional cancellation; model-backed implementations must forward it.' }],
+        parameters: [{ name: 'start', description: 'first surface seq, inclusive.' }, { name: 'end', description: 'last surface seq, inclusive.' }, { name: 'agent', description: 'context whose session is mutated and whose routing options guide summarization.' }, { name: 'signal', description: 'optional cancellation; model-backed implementations must forward it.' }, { name: 'budget', description: 'pressure budget that admitted an automatic trigger, recorded on `compaction/start` so the reason survives with the log.' }],
         returns: 'the appended event seqs, summary, replaced range, and token accounting.',
         throws: ['when compaction is active or the range is missing, reversed, or unbalanced.'],
       },
@@ -811,6 +811,11 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     description: 'Host `ctx.connection` members consumed by transport-independent adapters.',
     methods: [
       {
+        signature: 'readonly apiPath: string',
+        description: 'Absolute HTTP prefix of the shared API channel (`/api` or a nested prefix).',
+        parameters: [],
+      },
+      {
         signature: 'readonly rpc: HostConnectionRpc',
         description: 'Generic RPC channel registry.',
         parameters: [],
@@ -831,7 +836,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [],
       },
       {
-        signature: 'createSharedFetchHandler(channel: \'/api\'): ConnectionFetchHandler',
+        signature: 'createSharedFetchHandler(channel: string): ConnectionFetchHandler',
         description: 'Compose exact Fetch routes and the shared-channel RPC interceptor.',
         parameters: [{ name: 'channel', description: 'shared channel mounted by Connection.' }],
         returns: 'Fetch handler for trusted, authenticated requests.',
@@ -2462,6 +2467,25 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     ],
   },
   {
+    key: 'forkModelController',
+    summary: 'Endpoints this fork adds to the `models` namespace owned by the upstream controller.',
+    description: 'Endpoints this fork adds to the `models` namespace owned by the upstream controller.\n\nThe Gateway resolves an endpoint by namespace and method across every Service, so a second Service on the same namespace keeps the wire names `models/selectDefaultModel` and `models/refreshModelCatalog` while the upstream controller keeps only its own endpoints.',
+    methods: [
+      {
+        signature: '@Remote async selectDefaultModel(request: ModelCatalogSelection): Promise<{ selected: ModelCatalogSelection }>',
+        description: 'Persist the deployment default model without addressing a Session.',
+        parameters: [{ name: 'request', description: 'provider, model, and optional reasoning effort.' }],
+        returns: 'the normalized selection after the default is durable.',
+      },
+      {
+        signature: '@Remote async refreshModelCatalog(): Promise<ModelCatalog>',
+        description: 'Re-read every provider\'s model listing before describing the catalog.',
+        parameters: [],
+        returns: 'the refreshed provider-grouped catalog.',
+      },
+    ],
+  },
+  {
     key: 'fs',
     summary: 'Abstract filesystem provider.',
     description: 'Abstract filesystem provider. Targets must preserve identity across aliases; reads expose regular UTF-8 text or typed errors, listings are stable and content-free, and single-file publication is atomic. Moves can retain their source after publishing the destination. Optional guards add stale protection without changing the unguarded provider contract.',
@@ -3208,6 +3232,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     description: 'The abstract `llm` service: an adapter registry plus a streaming model-call API, interceptable via the `llm/stream` waterfall.',
     methods: [
       {
+        signature: 'async refreshListings(): Promise<void>',
+        description: 'Re-probe live listings on every registered adapter, then notify topology observers. Adapters without a live catalog no-op. One adapter serving many routes is refreshed once.',
+        parameters: [],
+        returns: 'after every adapter\'s refresh has settled.',
+      },
+      {
         signature: 'registerAdapter(providers: string[], adapter: LlmAdapter): AdapterRegistrationHandle',
         description: 'Register an adapter for the given provider routes. Throws `LlmError` with code `DUPLICATE_ADAPTER` if any provider already has an adapter (all-or-nothing). Disposed with the fiber.',
         parameters: [{ name: 'providers', description: 'every provider route this adapter should serve.' }, { name: 'adapter', description: 'the adapter that streams calls for those providers.' }],
@@ -3276,7 +3306,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       },
       {
         signature: 'async listModels(provider: string): Promise<LlmModelInfo[]>',
-        description: 'Discover models advertised by one registered provider. Catalog membership does not constrain core routing. Catalog-driven entry points may restrict selection and submission to the advertised models.',
+        description: 'Discover models advertised by one registered provider. Catalog membership does not constrain core routing. An entry the adapter refuses stays in the list and reports that refusal instead of disappearing. Catalog-driven entry points may still restrict selection to models the adapter can serve.',
         parameters: [{ name: 'provider', description: 'registered provider route to inspect.' }],
         returns: 'detached model metadata in adapter-preferred order.',
       },
@@ -4313,10 +4343,34 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'authorized bounded Session search results.',
       },
       {
+        signature: '@Remote(\'status\') status(request: SessionStatusRequest): SessionStatusValue',
+        description: 'Report whether each named or loaded Session is running a turn, without listing, resuming, or projecting. The answer names only Sessions whose Agent this caller admits, so an omitted id is unknown here rather than idle, and a reader with its own liveness source keeps that source.',
+        parameters: [{ name: 'request', description: 'Session ids to report, or every loaded Agent when omitted.' }],
+        returns: 'the running flag of each admitted Session that currently has an Agent.',
+      },
+      {
         signature: '@Remote(\'create\') create(request: SessionCreateRequest): Promise<SessionCreateValue>',
         description: 'Create one ordinary Session for a new conversation, reusing the named blank Session while it is reusable.',
         parameters: [{ name: 'request', description: 'optional blank Session to reuse, location, and Agent preset.' }],
         returns: 'the created or reused Session identity and its preset when configured.',
+      },
+      {
+        signature: '@Remote(\'createWithInput\') async createWithInput( request: SessionCreateWithInputRequest, signal: AbortSignal, ): Promise<SessionCreateWithInputValue>',
+        description: 'Create a Session with its first input already in place: a draft pending in the composer, or a prompt submitted, together with that input\'s images.\n\nThis composes `create` with the draft store or `prompt` rather than reaching into the Agent, so a Session created here is indistinguishable from one created by its own RPC and given input by the next. A draft admits no prompt: the images are stored and left pending, and submitting remains the composer\'s own act. Nothing is rolled back when the input fails: the Session id is already published, so the caller retries the input against it instead of leaking a second Session.',
+        parameters: [{ name: 'request', description: 'where to create, which input, and that input\'s images.' }, { name: 'signal', description: 'caller cancellation before any input is written.' }],
+        returns: 'the created Session, and why its input failed when it did.',
+      },
+      {
+        signature: '@Remote(\'getDraft\') getDraft(request: SessionDraftRequest): Promise<SessionDraftValue>',
+        description: 'Read durable composer text without resuming the Session or changing its transcript.',
+        parameters: [{ name: 'request', description: 'Session identity.' }],
+        returns: 'saved text, or empty text when no draft exists.',
+      },
+      {
+        signature: '@Remote(\'setDraft\') setDraft(request: SessionSetDraftRequest): Promise<SessionDraftValue>',
+        description: 'Replace durable composer text without admitting a prompt; dependent writes must be serialized by callers.',
+        parameters: [{ name: 'request', description: 'Session identity and text; empty text clears the record.' }],
+        returns: 'the text after this write is durable.',
       },
       {
         signature: '@Remote(\'selectModel\') selectModel(request: SessionSelectModelRequest): Promise<SessionSelectModelValue>',
@@ -4325,22 +4379,46 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the normalized selection installed for the Session, without waiting for default persistence.',
       },
       {
+        signature: '@Remote(\'setThinkingCapAutoContinue\') setThinkingCapAutoContinue( request: SessionSetThinkingCapAutoContinueRequest, ): Promise<SessionSetThinkingCapAutoContinueValue>',
+        description: 'Record this Session\'s thinking-cap auto-continue policy.',
+        parameters: [{ name: 'request', description: 'Session identity and requested policy.' }],
+        returns: 'the stored policy and the durable seq the Client applies.',
+      },
+      {
         signature: '@Remote(\'rename\') rename(request: SessionRenameRequest): Promise<SessionRenameValue>',
         description: 'Rename one Session after explicitly resuming it.',
         parameters: [{ name: 'request', description: 'Session identity and proposed title.' }],
         returns: 'the accepted title and durable event sequence.',
       },
       {
+        signature: '@Remote(\'compactIntoNew\') compactIntoNew(request: SessionCompactIntoNewRequest): Promise<SessionCompactIntoNewValue>',
+        description: 'Reset one Session into a new one seeded with its compacted context.',
+        parameters: [{ name: 'request', description: 'source Session identity and optional child cwd.' }],
+        returns: 'the child identity and whether a compaction ran.',
+      },
+      {
         signature: '@Remote(\'fork\') fork(request: SessionForkRequest): Promise<SessionForkValue>',
-        description: 'Fork one cold-readable exact event prefix into a new Session. An omitted boundary selects the latest completed-turn prefix; an open cut receives synthetic fork closers.',
-        parameters: [{ name: 'request', description: 'source Session, optional exact inclusive event boundary, migration preflight choice, and child origin.' }],
-        returns: 'the new Session identity.',
+        description: 'Copy a Session\'s history into a new child Session, optionally compacted.',
+        parameters: [{ name: 'request', description: 'source Session identity, child cwd, and whether a migration may be skipped.' }],
+        returns: 'the child identity and whether a compaction ran.',
       },
       {
         signature: '@Remote(\'prompt\') async prompt(request: SessionPromptRequest, signal: AbortSignal): Promise<SessionPromptValue>',
         description: 'Admit one prompt after explicitly resuming its Session.',
         parameters: [{ name: 'request', description: 'Session identity, prompt content, source metadata, and delivery mode.' }, { name: 'signal', description: 'caller cancellation before prompt admission begins.' }],
         returns: 'acknowledgement that the Agent accepted the prompt.',
+      },
+      {
+        signature: '@Remote(\'inject\') inject(request: SessionInjectRequest, signal: AbortSignal): Promise<SessionInjectValue>',
+        description: 'Commit one injected transcript batch (user, thinking, assistant) and let the Agent run on it. Accepted whether the Agent is idle or already running.',
+        parameters: [{ name: 'request', description: 'Session identity, idempotency key, and the ordered batch.' }, { name: 'signal', description: 'caller cancellation before the batch is committed.' }],
+        returns: 'committed seqs in batch order and whether the Agent acts unprompted.',
+      },
+      {
+        signature: '@Remote(\'edit\') edit(request: SessionEditRequest, signal: AbortSignal): Promise<SessionEditValue>',
+        description: 'Rewrite or remove already-produced messages, then let the Agent act on the edited history.',
+        parameters: [{ name: 'request', description: 'session, idempotency key, and the ordered changes.' }, { name: 'signal', description: 'request cancellation.' }],
+        returns: 'the committed record seq and whether a run was started.',
       },
       {
         signature: '@Remote(\'attachment\') attachment(request: SessionAttachmentRequest): Promise<SessionAttachmentValue>',
@@ -4359,6 +4437,18 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Cancel one active Agent turn without dropping its pending inbox.',
         parameters: [{ name: 'request', description: 'Session whose active Agent turn is cancelled.' }],
         returns: 'acknowledgement that cancellation was requested.',
+      },
+      {
+        signature: '@Remote(\'pause\') pause(request: SessionPauseRequest): SessionPauseValue',
+        description: 'Suspend one live turn without ending the Session.',
+        parameters: [{ name: 'request', description: 'Session whose turn is paused.' }],
+        returns: 'acknowledgement that the pause was admitted.',
+      },
+      {
+        signature: '@Remote(\'unpause\') unpause(request: SessionUnpauseRequest): Promise<SessionUnpauseValue>',
+        description: 'Continue one paused Session without admitting a new message.',
+        parameters: [{ name: 'request', description: 'Session whose paused turn is continued.' }],
+        returns: 'acknowledgement that the continuation started.',
       },
       {
         signature: '@Remote events(request: SessionPageRequest, signal: AbortSignal): Promise<SessionEventsPage>',
@@ -6177,6 +6267,13 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [],
         returns: 'the origin, for example `http://127.0.0.1:3080`.',
         throws: ['before `listen` binds a port, or when the bind address has no URL form.'],
+      },
+      {
+        signature: 'getLocalOrigin(): string | undefined',
+        description: 'Choose a URL a local client can use, preferring IPv4 loopback, then any loopback, then the first URL-expressible address.',
+        parameters: [],
+        returns: 'the origin, or undefined when every bound address carries a zone id.',
+        throws: ['before every listener bound its shared port.'],
       },
       {
         signature: 'register(route: WebRoute | WebResourceRoute): () => void',
@@ -8170,6 +8267,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface CompactionAgentContext {\n    session: Session;\n    options: {\n        provider?: string;\n        model?: string;\n    };\n}',
   },
   {
+    name: 'CompactionBudget',
+    declaration: 'export interface CompactionBudget {\n    contextWindow: number;\n    reservedCompletionTokens: number;\n    headroomTokens: number;\n    thresholdTokens: number;\n    retainTokens: number;\n}',
+  },
+  {
     name: 'CompactionId',
     declaration: 'export type CompactionId = Branded<\'CompactionId\'>;',
   },
@@ -9635,7 +9736,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'HostConnectionRpc',
-    declaration: 'export interface HostConnectionRpc {\n    handle(channel: string, handler: ConnectionRpcHandler): () => Promise<void>;\n    intercept(channel: \'/api\', matches: ConnectionRpcEndpointMatcher, handler: ConnectionRpcHandler): () => Promise<void>;\n}',
+    declaration: 'export interface HostConnectionRpc {\n    handle(channel: string, handler: ConnectionRpcHandler): () => Promise<void>;\n    intercept(channel: string, matches: ConnectionRpcEndpointMatcher, handler: ConnectionRpcHandler): () => Promise<void>;\n}',
   },
   {
     name: 'HostResolver',
@@ -10263,7 +10364,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'LlmAdapter',
-    declaration: 'export abstract class LlmAdapter {\n    providerInfo(provider: string): LlmProviderInfo;\n    providerRetryPolicy(_provider: string): ResolvedRetryPolicy | undefined;\n    imageRequestPricing(_provider: string, _model: string): LlmImageRequestPricing | undefined;\n    imageRequestTarget(_provider: string, _model: string, image: ImageAttachmentRef): ImageRequestTarget;\n    listModels(_provider: string): Promise<readonly LlmModelInfo[]>;\n    resolveModel(provider: string, model: string, _signal?: AbortSignal): Promise<LlmResolvedModelInfo>;\n    async prepareCall(provider: string, model: string, signal?: AbortSignal): Promise<PreparedAdapterCall>;\n    abstract stream(options: GenerateOptions): AsyncIterable<StreamChunk>;\n}',
+    declaration: 'export abstract class LlmAdapter {\n    providerInfo(provider: string): LlmProviderInfo;\n    providerRetryPolicy(_provider: string): ResolvedRetryPolicy | undefined;\n    imageRequestPricing(_provider: string, _model: string): LlmImageRequestPricing | undefined;\n    imageRequestTarget(_provider: string, _model: string, image: ImageAttachmentRef): ImageRequestTarget;\n    refreshListing(): Promise<void>;\n    listModels(_provider: string): Promise<readonly LlmModelInfo[]>;\n    resolveModel(provider: string, model: string, _signal?: AbortSignal): Promise<LlmResolvedModelInfo>;\n    async prepareCall(provider: string, model: string, signal?: AbortSignal): Promise<PreparedAdapterCall>;\n    abstract stream(options: GenerateOptions): AsyncIterable<StreamChunk>;\n}',
   },
   {
     name: 'LlmAttemptId',
@@ -10283,7 +10384,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'LlmConfigurableProvider',
-    declaration: 'export interface LlmConfigurableProvider {\n    provider: string;\n    displayName: string;\n    settingsNs: string;\n    settingsPath: readonly string[];\n    declared?: boolean;\n    defaultBaseURL?: string;\n    baseURLEnv?: readonly string[];\n    nativeAuth?: LlmNativeAuth;\n    error?: string;\n}',
+    declaration: 'export interface LlmConfigurableProvider {\n    provider: string;\n    displayName: string;\n    settingsNs: string;\n    settingsPath: readonly string[];\n    declared?: boolean;\n    defaultBaseURL?: string;\n    baseURLEnv?: readonly string[];\n    nativeAuth?: LlmNativeAuth;\n    error?: string;\n    modelErrors?: Record<string, string>;\n}',
   },
   {
     name: 'LlmDiscoveredModel',
@@ -10319,7 +10420,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'LlmModelInfo',
-    declaration: 'export interface LlmModelInfo {\n    provider: string;\n    id: string;\n    name: string;\n    description?: string;\n    inputModalities?: readonly ModelModality[];\n    badge?: LlmModelBadge;\n}',
+    declaration: 'export interface LlmModelInfo {\n    provider: string;\n    id: string;\n    name: string;\n    description?: string;\n    inputModalities?: readonly ModelModality[];\n    badge?: LlmModelBadge;\n    unavailable?: string;\n}',
   },
   {
     name: 'LlmModelReasoningInfo',
@@ -10351,7 +10452,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'LlmRuntime',
-    declaration: 'export class LlmRuntime extends TypertRemoteService {\n    constructor(ctx: Context);\n    registerAdapter(providers: string[], adapter: LlmAdapter): AdapterRegistrationHandle;\n    @Remote\n    listProviders(): LlmProviderInfo[];\n    registerConfigurableProviders(entries: readonly LlmConfigurableProvider[]): DirectoryRegistrationHandle;\n    @Remote\n    listConfigurableProviders(): LlmConfigurableProvider[];\n    registerModelDiscovery(settingsNs: string, discover: (request: LlmModelDiscoveryRequest, signal?: AbortSignal) => Promise<readonly LlmDiscoveredModel[]>): () => void;\n    async discoverModels(settingsNs: string, request: LlmModelDiscoveryRequest, signal?: AbortSignal): Promise<LlmDiscoveredModel[]>;\n    @Remote(\'discoverModels\')\n    async remoteDiscoverModels(settingsNs: string, request: LlmModelDiscoveryRequest, signal: AbortSignal): Promise<LlmDiscoveredModel[]>;\n    providerRetryPolicy(provider: string): ResolvedRetryPolicy;\n    imageRequestPricing(provider: string, model: string): LlmImageRequestPricing | undefined;\n    imageRequestTarget(provider: string, model: string, image: ImageAttachmentRef): ImageRequestTarget;\n    fileRequestText(ref: FileAttachmentRef): string;\n    async listModels(provider: string): Promise<LlmModelInfo[]>;\n    async isModelInCatalog(provider: string, model: string): Promise<boolean>;\n    async resolveModelInfo(provider: string, model: string, signal?: AbortSignal): Promise<LlmResolvedModelInfo>;\n    async resolveCallConfig(config: LlmCallCo /* …truncated — full shape in source */',
+    declaration: 'export class LlmRuntime extends TypertRemoteService {\n    constructor(ctx: Context);\n    async refreshListings(): Promise<void>;\n    registerAdapter(providers: string[], adapter: LlmAdapter): AdapterRegistrationHandle;\n    @Remote\n    listProviders(): LlmProviderInfo[];\n    registerConfigurableProviders(entries: readonly LlmConfigurableProvider[]): DirectoryRegistrationHandle;\n    @Remote\n    listConfigurableProviders(): LlmConfigurableProvider[];\n    registerModelDiscovery(settingsNs: string, discover: (request: LlmModelDiscoveryRequest, signal?: AbortSignal) => Promise<readonly LlmDiscoveredModel[]>): () => void;\n    async discoverModels(settingsNs: string, request: LlmModelDiscoveryRequest, signal?: AbortSignal): Promise<LlmDiscoveredModel[]>;\n    @Remote(\'discoverModels\')\n    async remoteDiscoverModels(settingsNs: string, request: LlmModelDiscoveryRequest, signal: AbortSignal): Promise<LlmDiscoveredModel[]>;\n    providerRetryPolicy(provider: string): ResolvedRetryPolicy;\n    imageRequestPricing(provider: string, model: string): LlmImageRequestPricing | undefined;\n    imageRequestTarget(provider: string, model: string, image: ImageAttachmentRef): ImageRequestTarget;\n    fileRequestText(ref: FileAttachmentRef): string;\n    async listModels(provider: string): Promise<LlmModelInfo[]>;\n    async isModelInCatalog(provider: string, model: string): Promise<boolean>;\n    async resolveModelInfo(provider: string, model: string, signal?: AbortSignal): Promise<LlmResolvedModelInfo>;\n  /* …truncated — full shape in source */',
   },
   {
     name: 'LocalAtInput',
@@ -10364,6 +10465,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'LogExporterOptions',
     declaration: 'export type LogExporterOptions = Omit<OTLPExporterNodeConfigBase, \'selfObsMeterProvider\'> & {\n    url: string;\n};',
+  },
+  {
+    name: 'LogOnlyAppendOptions',
+    declaration: 'export interface LogOnlyAppendOptions {\n    readonly ignorable?: true;\n}',
   },
   {
     name: 'LogoutFailure',
@@ -10703,7 +10808,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ModelCatalogModel',
-    declaration: 'export interface ModelCatalogModel {\n    readonly id: string;\n    readonly name: string;\n    readonly description?: string;\n    readonly reasoning?: ModelReasoning;\n    readonly badge?: LlmModelBadge;\n}',
+    declaration: 'export interface ModelCatalogModel {\n    readonly id: string;\n    readonly name: string;\n    readonly description?: string;\n    readonly reasoning?: ModelReasoning;\n    readonly badge?: LlmModelBadge;\n    readonly unavailable?: string;\n}',
   },
   {
     name: 'ModelCatalogSelection',
@@ -11015,7 +11120,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PiAiProviderProfile',
-    declaration: 'export interface PiAiProviderProfile {\n    apiKeyEnv?: string;\n    displayName?: string;\n    api?: string;\n    baseURL?: string;\n    models?: PiAiModelProfile[];\n    modelOverrides?: Record<string, PiAiModelOverride>;\n    compat?: PiAiCompatProfile;\n    defaultContextWindow?: number;\n    defaultMaxTokens?: number;\n    defaultInput?: PiAiModality[];\n    headers?: Record<string, string>;\n    reasoning?: ModelThinkingLevel;\n    thinkingBudgets?: ThinkingBudgets;\n    cacheRetention?: CacheRetention;\n    transport?: Transport;\n    timeoutMs?: number;\n    websocketConnectTimeoutMs?: number;\n    streamIdleTimeoutMs?: number;\n    maxRequestImageBytes?: number;\n    maxRequestImages?: number;\n    imageOffloadCountQuantum?: number;\n    requestImageBudgetCount?: number;\n    requestImagePixelBudget?: number;\n    requestImageMaxDimension?: number;\n    requestImageMaxBytes?: number;\n    retryPolicy?: RetryPolicyConfig;\n}',
+    declaration: 'export interface PiAiProviderProfile {\n    apiKeyEnv?: string;\n    displayName?: string;\n    api?: string;\n    baseURL?: string;\n    modelListingMode?: \'dynamic\';\n    groupByProviders?: boolean;\n    modelsTimeoutMs?: number;\n    modelsMaxAgeMs?: number;\n    models?: PiAiModelProfile[];\n    modelOverrides?: Record<string, PiAiModelOverride>;\n    compat?: PiAiCompatProfile;\n    defaultContextWindow?: number;\n    defaultMaxTokens?: number;\n    defaultInput?: PiAiModality[];\n    headers?: Record<string, string>;\n    reasoning?: ModelThinkingLevel;\n    thinkingBudgets?: ThinkingBudgets;\n    cacheRetention?: CacheRetention;\n    transport?: Transport;\n    timeoutMs?: number;\n    websocketConnectTimeoutMs?: number;\n    streamIdleTimeoutMs?: number;\n    maxRequestImageBytes?: number;\n    maxRequestImages?: number;\n    imageOffloadCountQuantum?: number;\n    requestImageBudgetCount?: number;\n    requestImagePixelBudget?: number;\n    requestImageMaxDimension?: number;\n    requestImageMaxBytes?: number;\n    retryPolicy?: RetryPolicyConfig;\n}',
   },
   {
     name: 'PiAiProviderRegistration',
@@ -11871,7 +11976,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'Session',
-    declaration: 'export interface Session {\n    readonly surface: SessionSurface;\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffset;\n    readonly id: SessionId;\n    readonly firstLiveSeq: SessionLogOffset;\n    readonly firstLifecycleSeq: SessionLogOffset;\n    eventAt(seq: SessionSeq): SessionEvent | undefined;\n    snapshotEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): readonly SessionEvent[];\n    readEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): Promise<readonly SessionEvent[]>;\n    ownEvents(): readonly SessionEvent[];\n    isOwnSeq(seq: SessionSeq): boolean;\n    readonly seq: SessionLogOffset;\n    readonly currentBatchPublication: SessionEvent | undefined;\n    append(inputs: readonly SessionEventInput[]): readonly SessionEvent[];\n    append<T extends SessionEventType>(type: T, data: SessionEventMap[T], ...opts: T extends SurfaceEventType ? [\n        opts: SurfaceIntent<T>\n    ] : [\n    ]): SessionEvent<T>;\n    requestHeader(): EpochHeader | undefined;\n    requestContext(): RequestContext | undefined;\n    toolHistory(): ToolHistory;\n    deriveMessages(): Message[];\n    deriveEventMessage(event: SessionEvent): Message | null;\n}',
+    declaration: 'export interface Session {\n    readonly surface: SessionSurface;\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffset;\n    readonly id: SessionId;\n    readonly firstLiveSeq: SessionLogOffset;\n    readonly firstLifecycleSeq: SessionLogOffset;\n    eventAt(seq: SessionSeq): SessionEvent | undefined;\n    snapshotEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): readonly SessionEvent[];\n    readEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): Promise<readonly SessionEvent[]>;\n    ownEvents(): readonly SessionEvent[];\n    isOwnSeq(seq: SessionSeq): boolean;\n    readonly seq: SessionLogOffset;\n    readonly currentBatchPublication: SessionEvent | undefined;\n    append(inputs: readonly SessionEventInput[]): readonly SessionEvent[];\n    append<T extends SessionEventType>(type: T, data: SessionEventMap[T], ...opts: T extends SurfaceEventType ? [\n        opts: SurfaceIntent<T>\n    ] : [\n        opts?: LogOnlyAppendOptions\n    ]): SessionEvent<T>;\n    requestHeader(): EpochHeader | undefined;\n    requestContext(): RequestContext | undefined;\n    toolHistory(): ToolHistory;\n    deriveMessages(): Message[];\n    deriveEventMessage(event: SessionEvent): Message | null;\n}',
   },
   {
     name: 'SessionAccess',
@@ -11974,6 +12079,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type SessionChangeRequestsListener = (changeRequests: readonly SessionChangeRequest[]) => void;',
   },
   {
+    name: 'SessionCompactIntoNewRequest',
+    declaration: 'export interface SessionCompactIntoNewRequest {\n    readonly sessionId: SessionId;\n    readonly cwd?: string;\n}',
+  },
+  {
+    name: 'SessionCompactIntoNewValue',
+    declaration: 'export interface SessionCompactIntoNewValue {\n    readonly sessionId: SessionId;\n    readonly compacted: boolean;\n    readonly compactedTokens?: number;\n}',
+  },
+  {
     name: 'SessionConstructionOptions',
     declaration: 'export interface SessionConstructionOptions {\n    readonly mode: \'create\' | \'restore\';\n}',
   },
@@ -11987,11 +12100,19 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionCreateRequest',
-    declaration: 'export interface SessionCreateRequest {\n    readonly workspaceId?: WorkspaceId;\n    readonly cwd?: string;\n    readonly sessionId?: SessionId;\n    readonly agentPreset?: string;\n}',
+    declaration: 'export interface SessionCreateRequest {\n    readonly workspaceId?: WorkspaceId;\n    readonly cwd?: string;\n    readonly sessionId?: SessionId;\n    readonly agentPreset?: string;\n    readonly modelSelection?: ModelSelection;\n}',
   },
   {
     name: 'SessionCreateValue',
-    declaration: 'export interface SessionCreateValue {\n    readonly sessionId: SessionId;\n    readonly agentPreset?: string;\n}',
+    declaration: 'export interface SessionCreateValue {\n    readonly sessionId: SessionId;\n    readonly agentPreset?: string;\n    readonly modelSelection?: ModelSelection;\n}',
+  },
+  {
+    name: 'SessionCreateWithInputRequest',
+    declaration: 'export interface SessionCreateWithInputRequest extends SessionCreateRequest {\n    readonly draft?: string;\n    readonly draftImages?: readonly EncodedImageAttachment[];\n    readonly prompt?: string;\n    readonly images?: readonly EncodedImageAttachment[];\n}',
+  },
+  {
+    name: 'SessionCreateWithInputValue',
+    declaration: 'export interface SessionCreateWithInputValue extends SessionCreateValue {\n    readonly inputError?: string;\n}',
   },
   {
     name: 'SessionData',
@@ -12008,6 +12129,26 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SessionDataWriteOptions',
     declaration: 'export interface SessionDataWriteOptions {\n    readonly mode: \'write\';\n    readonly signal?: AbortSignal;\n}',
+  },
+  {
+    name: 'SessionDraftRequest',
+    declaration: 'export interface SessionDraftRequest {\n    readonly sessionId: SessionId;\n}',
+  },
+  {
+    name: 'SessionDraftValue',
+    declaration: 'export interface SessionDraftValue {\n    readonly text: string;\n    readonly attachments?: readonly ImageAttachmentRef[];\n}',
+  },
+  {
+    name: 'SessionEditChange',
+    declaration: 'export type SessionEditChange = {\n    readonly seq: number;\n    readonly text: string;\n} | {\n    readonly seq: number;\n    readonly deleted: true;\n};',
+  },
+  {
+    name: 'SessionEditRequest',
+    declaration: 'export interface SessionEditRequest {\n    readonly requestId: SessionRequestId;\n    readonly sessionId: SessionId;\n    readonly edits: readonly SessionEditChange[];\n    readonly wake?: boolean;\n}',
+  },
+  {
+    name: 'SessionEditValue',
+    declaration: 'export interface SessionEditValue {\n    readonly seq: number;\n    readonly started: boolean;\n}',
   },
   {
     name: 'SessionEndInput',
@@ -12123,7 +12264,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionForkMeta',
-    declaration: 'export type SessionForkMeta = Pick<SessionHeaderMeta, \'cwd\' | \'parentSession\' | \'origin\' | \'delegationDepth\' | \'agentPreset\'>;',
+    declaration: 'export type SessionForkMeta = Pick<SessionHeaderMeta, \'cwd\' | \'isSeeded\' | \'parentSession\' | \'origin\' | \'delegationDepth\' | \'agentPreset\'>;',
   },
   {
     name: 'SessionForkOptions',
@@ -12131,7 +12272,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionForkRequest',
-    declaration: 'export interface SessionForkRequest {\n    readonly sessionId: SessionId;\n    readonly atSeq?: number;\n    readonly allowMigration?: boolean;\n    readonly origin?: \'side\';\n}',
+    declaration: 'export interface SessionForkRequest {\n    readonly sessionId: SessionId;\n    readonly atSeq?: number;\n    readonly allowMigration?: boolean;\n    readonly origin?: \'side\';\n    readonly cwd?: string;\n}',
   },
   {
     name: 'SessionForkValue',
@@ -12172,6 +12313,18 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SessionId',
     declaration: 'export type SessionId = Branded<\'SessionId\'>;',
+  },
+  {
+    name: 'SessionInjectMessage',
+    declaration: 'export type SessionInjectMessage = {\n    readonly kind: \'user\' | \'thinking\' | \'assistant\';\n    readonly text: string;\n} | {\n    readonly kind: \'tool-call\';\n    readonly tool: string;\n    readonly arguments: string;\n} | {\n    readonly kind: \'tool-result\';\n    readonly call: number;\n    readonly text: string;\n    readonly isError?: boolean;\n};',
+  },
+  {
+    name: 'SessionInjectRequest',
+    declaration: 'export interface SessionInjectRequest {\n    readonly requestId: SessionRequestId;\n    readonly sessionId: SessionId;\n    readonly messages: readonly SessionInjectMessage[];\n}',
+  },
+  {
+    name: 'SessionInjectValue',
+    declaration: 'export interface SessionInjectValue {\n    readonly seqs: readonly number[];\n    readonly callSeqs?: readonly number[];\n    readonly resultSeqs?: readonly number[];\n    readonly started: boolean;\n}',
   },
   {
     name: 'SessionLineageNode',
@@ -12243,11 +12396,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionMessageProjection',
-    declaration: 'export interface SessionMessageProjection<T extends SessionEventType = SessionEventType> {\n    type: T;\n    project(event: SessionEvent<T>, context: SessionMessageProjectionContext): ReadonlyMap<SessionSeq, Message>;\n}',
+    declaration: 'export interface SessionMessageProjection<T extends SessionEventType = SessionEventType> {\n    type: T;\n    project(event: SessionEvent<T>, context: SessionMessageProjectionContext): ReadonlyMap<SessionSeq, Message | null>;\n}',
   },
   {
     name: 'SessionMessageProjectionContext',
-    declaration: 'export interface SessionMessageProjectionContext {\n    nodes: readonly SessionSeq[];\n    events: readonly SessionEvent[];\n    baseSeq: SessionLogOffset;\n    messages: ReadonlyMap<SessionSeq, Message>;\n}',
+    declaration: 'export interface SessionMessageProjectionContext {\n    nodes: readonly SessionSeq[];\n    events: readonly SessionEvent[];\n    baseSeq: SessionLogOffset;\n    messages: ReadonlyMap<SessionSeq, Message | null>;\n}',
   },
   {
     name: 'SessionObservation',
@@ -12272,6 +12425,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SessionPageRequest',
     declaration: 'export interface SessionPageRequest {\n    readonly address: SessionAddress;\n    readonly throughSeq?: number;\n    readonly beforeSeq?: number;\n    readonly maxMessages?: number;\n    readonly turnWindow?: {\n        readonly minMessages: number;\n        readonly minTurns: number;\n    };\n}',
+  },
+  {
+    name: 'SessionPauseRequest',
+    declaration: 'export interface SessionPauseRequest {\n    readonly sessionId: SessionId;\n}',
+  },
+  {
+    name: 'SessionPauseValue',
+    declaration: 'export interface SessionPauseValue {\n    readonly accepted: true;\n}',
   },
   {
     name: 'SessionPendingInput',
@@ -12466,6 +12627,18 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type SessionSeqCursor = SessionSeq | -1;',
   },
   {
+    name: 'SessionSetDraftRequest',
+    declaration: 'export interface SessionSetDraftRequest extends SessionDraftRequest {\n    readonly text: string;\n    readonly images?: readonly EncodedImageAttachment[];\n}',
+  },
+  {
+    name: 'SessionSetThinkingCapAutoContinueRequest',
+    declaration: 'export interface SessionSetThinkingCapAutoContinueRequest {\n    readonly sessionId: SessionId;\n    readonly enabled: boolean;\n}',
+  },
+  {
+    name: 'SessionSetThinkingCapAutoContinueValue',
+    declaration: 'export interface SessionSetThinkingCapAutoContinueValue {\n    readonly enabled: boolean;\n    readonly seq: number;\n}',
+  },
+  {
     name: 'SessionStartInput',
     declaration: 'export interface SessionStartInput {\n    cwd: string;\n    surface: string | null;\n    isInteractive: boolean;\n}',
   },
@@ -12516,6 +12689,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SessionStateSnapshot',
     declaration: 'export interface SessionStateSnapshot {\n    readonly asOfSeq: SessionSeqCursor;\n    readonly states: Record<string, unknown>;\n    readonly meta: Record<string, SessionStateMeta>;\n    readonly error?: unknown;\n}',
+  },
+  {
+    name: 'SessionStatusRequest',
+    declaration: 'export interface SessionStatusRequest {\n    readonly ids?: readonly SessionId[];\n}',
+  },
+  {
+    name: 'SessionStatusValue',
+    declaration: 'export interface SessionStatusValue {\n    readonly running: Readonly<Record<string, boolean>>;\n}',
   },
   {
     name: 'SessionStoredStateRows',
@@ -12588,6 +12769,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SessionTitleUserMessage',
     declaration: 'export interface SessionTitleUserMessage {\n    readonly seq: SessionSeq;\n    readonly text: string;\n}',
+  },
+  {
+    name: 'SessionUnpauseRequest',
+    declaration: 'export interface SessionUnpauseRequest {\n    readonly sessionId: SessionId;\n}',
+  },
+  {
+    name: 'SessionUnpauseValue',
+    declaration: 'export interface SessionUnpauseValue {\n    readonly accepted: true;\n}',
   },
   {
     name: 'SessionUpdateQueueRequest',

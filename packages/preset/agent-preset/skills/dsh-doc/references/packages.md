@@ -619,3 +619,12 @@ Every package below exports a Cordis plugin that a bundle patch can name in a Lo
 | Package | Config | Description |
 |---|---|---|
 | `@deepseek-ai/dsh-workspace` | yes | Workspace entity registry (ctx.workspaceRegistry): durable workspace records with validated session attachment over the domain data form for the DeepSeek Harness |
+
+## xhd2015-fork
+
+| Package | Config | Description |
+|---|---|---|
+| `@deepseek-ai/dsh-auto-continue` | no | Fork-only thinking-cap auto-continue: queue a followup turn after a reasoning-only output-cap stop |
+| `@deepseek-ai/dsh-client-composer` | no | Fork-only composer draft mirroring: browser-local recovery plus durable Host synchronization |
+| `@deepseek-ai/dsh-models-rpc` | no | Fork-only Remote endpoints on the existing models namespace: select a deployment default and refresh every provider listing |
+| `@deepseek-ai/dsh-web-open` | no | Fork-only dsh web extensions: extra serve flags, the open subcommand, the platform browser opener, and the listen record |
