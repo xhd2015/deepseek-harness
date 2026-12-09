@@ -168,6 +168,7 @@ export async function announced(
   const agent: Agent = {
     id, session, options: {}, status: 'idle', ctx: scope.ctx, model: unsupportedModel(), inbox: unsupportedInbox(),
     send() {}, followup() {}, steer() {}, inject() {}, cancel() {}, wake() {},
+    pause: () => false, resumePaused: () => false,
     whenIdle: async () => {}, runMaintenance: task => task(new AbortController().signal),
   }
   const registration = registerTestAgent(ctx, agent)

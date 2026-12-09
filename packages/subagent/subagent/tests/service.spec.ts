@@ -303,9 +303,9 @@ describe('SubagentRuntime', () => {
         id: session.id, session, ctx, options, status: 'idle',
         model: new AgentModel(() => projection.stateOf(session), session, options),
         inbox: unsupportedInbox(),
-        cancel() {}, whenIdle: async () => {}, runMaintenance: unused,
-        wake: () => {},
-        send: unused, followup: unused, steer: unused, inject: unused,
+        cancel() {}, pause: () => false, resumePaused: () => false,
+        whenIdle: async () => {}, runMaintenance: unused,
+        wake: () => {},        send: unused, followup: unused, steer: unused, inject: unused,
       }
     }
     const root = await idleAgent('no-llm-root')

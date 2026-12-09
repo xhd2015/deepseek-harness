@@ -14,9 +14,9 @@ import type { LlmCallConfig } from '@deepseek-ai/dsh-llm'
 
 /** Policy fields shared by the default policy and exact model overrides. */
 export interface CompactionPolicyConfig {
-  /** Window fraction for pressure; capped at context window minus `headroomTokens`. Defaults to `0.9`. */
+  /** Window fraction where pressure starts; headroom may only lower it further. Defaults to `0.9`. */
   thresholdRatio?: number
-  /** Tokens of the context window the pressure trigger keeps free. Non-negative integer; defaults to `32768`. */
+  /** Pressure slack below the `thresholdRatio` ceiling, capped at what that ratio leaves. Non-negative integer; defaults to `32768`. */
   headroomTokens?: number
   /**
    * `true` keeps the newest messages after the checkpoint; `false` records the newest messages and tool calls in
@@ -50,6 +50,8 @@ export interface CompactionPolicyConfig {
    * otherwise `65536`; an explicit cap must be positive.
    */
   maxTokens?: number
+  /** Extra attempts after the first compaction when pressure remains above threshold. Defaults to `1`. */
+  compactionRetries?: number
   /**
    * Smallest output cap a summary request is sent with; an input that leaves less in the summary model's context
    * window is made smaller first. Defaults to `16384`, or `maxTokens` when lower; an explicit value must be positive
@@ -119,6 +121,7 @@ interface ResolvedPolicyFields {
   readonly summarizationProvider: string
   readonly summarizationModel: string
   readonly maxTokens: number
+  readonly compactionRetries: number
   readonly minSummaryTokens: number
   readonly maxSummaryOmissions: number
   readonly summaryToolResultLimits: ToolResultLimits
@@ -144,6 +147,10 @@ export type ResolvedCompactSpec = Omit<
 > & {
   /** Adapter-declared full window. */
   readonly contextWindow: number
+  /** Output tokens one routed request reserves out of `contextWindow`. */
+  readonly reservedCompletionTokens: number
+  /** Headroom actually applied: the configured value capped by the ratio slack. */
+  readonly headroomTokens: number
   /** Pressure threshold; excludes headroom but not reserved output tokens. */
   readonly thresholdTokens: number
   /** Newest messages kept after the checkpoint; `0` without `retainTail`. */

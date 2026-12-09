@@ -10,9 +10,9 @@
 import { Context, Service } from '@deepseek-ai/cordis'
 import type { Session, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { CommandId } from '@deepseek-ai/dsh-commands/types'
-import type { CompactionResult } from './types.ts'
+import type { CompactionBudget, CompactionResult } from './types.ts'
 
-export type { CompactionResult } from './types.ts'
+export type { CompactionBudget, CompactionResult } from './types.ts'
 export { CompactionId } from './brand.ts'
 export { toolPairingBalancedAfter, toolPairingBalancedBefore } from './tool-pairing.ts'
 // The checkpoint source constructor and predicate live on the cordis-free
@@ -175,6 +175,8 @@ export abstract class CompactionEngine extends Service {
    * @param end - last surface seq, inclusive.
    * @param agent - context whose session is mutated and whose routing options guide summarization.
    * @param signal - optional cancellation; model-backed implementations must forward it.
+   * @param budget - pressure budget that admitted an automatic trigger, recorded on
+   *   `compaction/start` so the reason survives with the log.
    * @throws when compaction is active or the range is missing, reversed, or unbalanced.
    * @returns the appended event seqs, summary, replaced range, and token accounting.
    */
@@ -183,6 +185,7 @@ export abstract class CompactionEngine extends Service {
     end: SessionSeq,
     agent: CompactionAgentContext,
     signal?: AbortSignal,
+    budget?: CompactionBudget,
   ): Promise<CompactionResult>
 }
 
