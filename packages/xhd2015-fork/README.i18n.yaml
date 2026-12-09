@@ -1,0 +1,43 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/xhd2015-fork/README.md
+/:
+  en: 778848f8c0908333
+  zh: 98d016ddcd1b14e0
+/xhd2015-fork-fork-only-capabilities:
+  en: 57e5ce9032f5f175
+  zh: 4391a61d0ab10f9b
+/xhd2015-fork-fork-only-capabilities/summary:
+  en: f5d3b89024f8376f
+  zh: f1d597f9e6b6c910
+/xhd2015-fork-fork-only-capabilities/table-of-contents:
+  en: 5ca94831ce104b0c
+  zh: 9f8b251f9134d21a
+/xhd2015-fork-fork-only-capabilities/what-lives-here:
+  en: 938c56d11d231780
+  zh: 8a6280a88d6e9d01
+/xhd2015-fork-fork-only-capabilities/rebase-conflict-handling:
+  en: dfce139a2842873f
+  zh: 37b52bc5975d6430
+/xhd2015-fork-fork-only-capabilities/generated-artifacts:
+  en: aac3d4a97d4d79a4
+  zh: 22f5db8701021c12
+/xhd2015-fork-fork-only-capabilities/never-taken-from-upstream:
+  en: e55b1559a804544e
+  zh: 8f74347931b2a565
+/xhd2015-fork-fork-only-capabilities/irreducible-patches:
+  en: fcd23b9b870cb597
+  zh: 27157562f4d7a081
+/xhd2015-fork-fork-only-capabilities/glue-files:
+  en: a5cf40e8907240a6
+  zh: b6eddd23543406c9
+/xhd2015-fork-fork-only-capabilities/adding-a-package:
+  en: 277c06552a266839
+  zh: 6f365d2bc7c149fa
+/xhd2015-fork-fork-only-capabilities/related-documentation:
+  en: d2363c9ad30d8f5a
+  zh: 13365dd44b2a9f5b
+/xhd2015-fork-fork-only-capabilities/dev-note:
+  en: 2e5928d882199d96
+  zh: 7bf687734e14572a
