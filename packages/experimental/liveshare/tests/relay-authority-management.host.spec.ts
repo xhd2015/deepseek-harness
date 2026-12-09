@@ -71,7 +71,8 @@ async function fixture(mode: 'view' | 'write') {
       replace: unsupported, remove: unsupported, splice: unsupported },
     send: unsupported, followup: unsupported, steer: unsupported, inject: unsupported,
     wake: () => {},
-    cancel: vi.fn(), whenIdle: () => Promise.resolve(), runMaintenance: task => task(new AbortController().signal) }
+    cancel: vi.fn(), whenIdle: () => Promise.resolve(), runMaintenance: task => task(new AbortController().signal),
+    pause: () => false, resumePaused: () => false }
   let scope: Scope | undefined
   await ctx.plugin(Object.assign((inner: Context) => { scope = createScope(inner, key) }, { inject: ['tools', 'systemPrompt'] }))
   if (scope === undefined) throw new Error('source scope missing')

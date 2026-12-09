@@ -60,6 +60,7 @@ async function standInAgent(id: SessionId, cwd: string): Promise<Omit<Agent, 'ct
     },
     send: () => {}, followup: () => {}, steer: () => {}, inject: () => {}, wake: () => {}, cancel: () => {},
     whenIdle: () => Promise.resolve(),
+    pause: () => false, resumePaused: () => false,
     runMaintenance: task => task(new AbortController().signal),
   }
 }
