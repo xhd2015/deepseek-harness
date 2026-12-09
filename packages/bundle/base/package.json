@@ -141,7 +141,8 @@
     "@deepseek-ai/dsh-web-search-deepseek": "workspace:*",
     "@deepseek-ai/dsh-working-directory": "workspace:*",
     "@deepseek-ai/dsh-working-directory-context": "workspace:*",
-    "@deepseek-ai/dsh-session-search-sqlite": "workspace:*"
+    "@deepseek-ai/dsh-session-search-sqlite": "workspace:*",
+    "@deepseek-ai/dsh-auto-continue": "workspace:*"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "workspace:~"
