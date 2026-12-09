@@ -9,8 +9,8 @@
   en: b7174eab3476579d
   zh: 5ddab967320e3cff
 /dsh-cli-help/contents:
-  en: 31bb2df46519e8c4
-  zh: 81922979d1d60a86
+  en: ccc2cc29a0c1fb2e
+  zh: be22fbd5dddc4d7f
 /dsh-cli-help/dsh:
   en: e0695abcf7d8b521
   zh: 712c23b3c8a115ca
@@ -36,5 +36,8 @@
   en: 7a450daf089fb347
   zh: 2006ee799307e13d
 /dsh-cli-help/dsh-web:
-  en: 5d073104e8954cc8
-  zh: 91cd28f7c6ac96ac
+  en: c54f7049cb3cfb52
+  zh: 0223e7655556bd8b
+/dsh-cli-help/dsh-web-open:
+  en: dc55c36d7eee67f9
+  zh: d2ff30fbb470216a
