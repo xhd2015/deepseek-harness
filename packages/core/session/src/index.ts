@@ -16,6 +16,7 @@ import type { Session } from './session.ts'
 import type { SessionStore } from './store.ts'
 import { validateSessionEventData, validateSurfaceMetadata } from './surface.ts'
 import { assertMessageEventShape } from './validation.ts'
+import { messageEditProjection } from './message-edit-projection.ts'
 
 export { buildForkSeed } from './fork.ts'
 export { SessionForkError } from './fork-error.ts'
@@ -30,6 +31,7 @@ export { deriveEventMessage, isAppendSurfaceEvent, isReplacementSurfaceEvent, is
 export { KNOWN_SESSION_EVENT_TYPES, MESSAGE_PROJECTION_EVENT_TYPES } from './known-event-types.ts'
 export { buildSessionHeader, checkSessionLog, needsInheritedSeedMarker } from './validation.ts'
 export type { CheckSessionLogResult, SessionSeedMode, SurfaceTransitionValidator } from './validation.ts'
+export { messageEditProjection }
 
 declare module '@deepseek-ai/cordis' {
   interface Context {

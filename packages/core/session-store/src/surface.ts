@@ -37,7 +37,11 @@ interface SurfaceFoldState {
   nodes: SessionSeq[]
   replaceGeneration: number
   contentGeneration: number
-  projectedMessages: Map<SessionSeq, Message>
+  /**
+   * Previously projected messages keyed by their original event sequences.
+   * A `null` entry means an edit removed that message from model history.
+   */
+  projectedMessages: Map<SessionSeq, Message | null>
   projections: Set<SessionMessageProjection>
 }
 
@@ -52,7 +56,7 @@ interface SurfaceReplacePlan extends SurfaceFoldReplacement {
 type SurfacePlan =
   | { kind: 'append'; seq: SessionSeq }
   | SurfaceReplacePlan
-  | { kind: 'project'; projection: SessionMessageProjection; messages: ReadonlyMap<SessionSeq, Message> }
+  | { kind: 'project'; projection: SessionMessageProjection; messages: ReadonlyMap<SessionSeq, Message | null> }
 
 /** Create an empty surface fold state. */
 function createFoldState(): SurfaceFoldState {
