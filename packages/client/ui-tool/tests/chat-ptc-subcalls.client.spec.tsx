@@ -152,7 +152,15 @@ async function bench(snapshot: ChatSnapshot, transcriptView?: TranscriptViewMode
   const sidebarRight = { openResource: vi.fn<(address: string) => void>() }
   ctx.provide('sidebarRight', sidebarRight as never)
   ctx.provide('uiWorkspace', {} as never)
-  runtime.remote.provideNamespaces({ session: {}, desktopFiles: { open } })
+  const openWorkspacePath = vi.fn(async () => ({ ok: true, value: { opened: true } }))
+  runtime.remote.provideNamespaces({
+    session: {
+      openWorkspacePath,
+      getDraft: async () => ({ ok: true, value: { text: '' } }),
+      setDraft: async ({ text }: { text: string }) => ({ ok: true, value: { text } }),
+    },
+    desktopFiles: { open },
+  })
   const locale = new LocaleRuntime(ctx)
   ctx.provide('locale', locale)
   locale.register(CONVERSATION_NS, { zh: conversationZh, en: conversationEn })

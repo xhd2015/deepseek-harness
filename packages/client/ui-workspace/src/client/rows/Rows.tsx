@@ -201,7 +201,11 @@ function ProjectRow({
   const row = group
   // The ungrouped bucket has no workspace title: its label is dictionary copy.
   const label = row.workspaceId === undefined ? t('group.ungrouped') : row.label
-  const active = containsCurrentDescendant || (group.expanded && group.containsCurrent)
+  // Holding the open Session outlives the fold: a folded row keeps the folder
+  // tint and adds the location accent, since its Session rows are not rendered.
+  const containsCurrent = group.containsCurrent
+  const foldedCurrent = containsCurrent && !group.expanded
+  const active = containsCurrentDescendant || containsCurrent
   // The row's gesture and its button share one opener id, so a menu for the
   // same Workspace opened elsewhere leaves this row unchanged.
   const menuOpener = useId()
@@ -211,10 +215,11 @@ function ProjectRow({
     ? { workspaceId: row.workspaceId, path: row.cwd } : undefined
   const ownRow = (
     <div
-      className={clsx(css.projectRow, menuOpen && css.menuOpen)}
+      className={clsx(css.projectRow, menuOpen && css.menuOpen, foldedCurrent && css.projectRowCurrent)}
       data-row-key={`workspace:${group.key}`}
       role="treeitem"
       aria-expanded={row.expanded}
+      aria-current={containsCurrent ? 'true' : undefined}
       onClick={onToggle}
       {...getTriggerProps(workspaceMenuTarget === undefined
         ? undefined
