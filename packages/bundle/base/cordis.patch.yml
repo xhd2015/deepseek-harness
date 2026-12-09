@@ -561,6 +561,12 @@
     - id: agent-loop
       name: '@deepseek-ai/dsh-agent-loop'
 
+    # Fork-only: after a reasoning-only output-cap stop, queue one more turn so
+    # the model continues instead of returning an empty reply. Mounted as its
+    # own plugin so no loop package imports it.
+    - id: auto-continue
+      name: '@deepseek-ai/dsh-auto-continue'
+
     # The sandboxed filesystem provider. `cwd` defaults to `process.cwd()`; an
     # overlay can pin another workspace.
     - id: fs-sandbox
