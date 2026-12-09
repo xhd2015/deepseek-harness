@@ -51,6 +51,7 @@ async function stubAgent(ctx: Context, id: string): Promise<{ agent: Agent; sess
     cancel() { status = 'idle' },
     runMaintenance: task => task(new AbortController().signal),
     whenIdle() { return Promise.resolve() },
+    pause: () => false, resumePaused: () => false,
   }
   return { agent, session }
 }

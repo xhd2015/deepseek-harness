@@ -70,6 +70,7 @@ async function promptAgentFixture(ctx: Context, fields: Pick<Agent, 'id' | 'foll
     cancel: () => {},
     runMaintenance: task => task(new AbortController().signal),
     whenIdle: () => Promise.resolve(),
+    pause: () => false, resumePaused: () => false,
     ...fields,
   }
 }
