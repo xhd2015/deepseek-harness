@@ -87,6 +87,7 @@ async function standInAgent(id: SessionId, cwd: string): Promise<Omit<Agent, 'ct
     inject: () => {},
     cancel: () => {},
     whenIdle: () => Promise.resolve(),
+    pause: () => false, resumePaused: () => false,
     runMaintenance: task => task(new AbortController().signal),
   }
 }
