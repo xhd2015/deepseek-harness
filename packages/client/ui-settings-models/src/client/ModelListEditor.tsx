@@ -109,6 +109,12 @@ export interface ModelListEditorProps {
   probeBlocked?: keyof typeof en | undefined
   /** The Host operations whose interrogation answers the fetch action. */
   operations: ModelsOperations
+  /**
+   * Why the adapter refuses each model, keyed by model id. The row stays
+   * editable — the refused field is usually the one the message names — and the
+   * text sits under it so the refusal is readable where the fix goes.
+   */
+  modelErrors?: Record<string, string>
   /** Section copy. */
   t: (key: keyof typeof en) => string
   /** Disable every control (read-only deployment or a pending write). */
@@ -160,7 +166,7 @@ function adopt(candidate: LlmDiscoveredModel): ModelDraft {
 /** One drafted row of the list, with its edits bound to that row's position. */
 function ModelRowItem({
   index, model, rowKey, order, expanded, failures, inputFallback, inputLoading,
-  reasoningLevels, reasoningLevelsOnly, disabled, t, models, onChange, patch, rowState,
+  reasoningLevels, reasoningLevelsOnly, disabled, t, models, onChange, patch, rowState, adapterRefusal,
 }: {
   readonly index: number
   readonly model: ModelDraft
@@ -183,6 +189,8 @@ function ModelRowItem({
   readonly patch: (index: number, next: Record<string, string | number | undefined>) => void
   /** Row identities, disclosures, and capacity text. */
   readonly rowState: ReturnType<typeof useModelRows>
+  /** Why the adapter refuses this model, when it named one. */
+  readonly adapterRefusal: string | undefined
 }) {
   const capacity = (field: CapacityField): { value: string; placeholder: string; onChange: (text: string) => void } => ({
     value: rowState.rows[index]?.editing.get(field) ?? capacitySpelling(numberOf(model, field)),
@@ -216,6 +224,7 @@ function ModelRowItem({
       reasoningLevelsOnly={reasoningLevelsOnly}
       expanded={expanded}
       failures={failures}
+      adapterRefusal={adapterRefusal}
       disabled={disabled}
       t={t}
       contextWindow={capacity('contextWindow')}
@@ -234,7 +243,7 @@ function ModelRowItem({
  * @returns the model-list editor.
  */
 export function ModelListEditor(props: ModelListEditorProps): ReactNode {
-  const { models, onChange, probe, operations, t, disabled, onBusyChange } = props
+  const { models, onChange, probe, operations, t, disabled, onBusyChange, modelErrors } = props
   const { catalogProvider } = props
   const [busy, setBusy] = useState(false)
   useEffect(() => { onBusyChange(busy) }, [busy, onBusyChange])
@@ -458,6 +467,7 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
             onChange={onChange}
             patch={patch}
             rowState={rowState}
+            adapterRefusal={modelErrors?.[textOf(model, 'id')]}
           />
         ))}
       </AnimatedRows>
