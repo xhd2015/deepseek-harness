@@ -142,6 +142,10 @@
     - id: agent-loop
       name: '@deepseek-ai/dsh-agent-loop'
 
+    # Fork-only thinking-cap auto-continue; this profile composes no base bundle.
+    - id: auto-continue
+      name: '@deepseek-ai/dsh-auto-continue'
+
     - id: persistent-bash
       name: '@deepseek-ai/dsh-tool-bash-persistent'
       disabled: !!js process.platform === 'win32'
