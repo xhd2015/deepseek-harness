@@ -6,7 +6,7 @@
  * @module @deepseek-ai/dsh-host-directory-picker-auto/resolve
  */
 
-import { isLoopbackHost, type Config as HttpServerConfig } from '@deepseek-ai/dsh-host-webserver'
+import { isLoopbackHost } from '@deepseek-ai/dsh-host-webserver'
 import type { DirectoryPickerKind } from './types.ts'
 
 /** Concrete interaction backend the resolver chooses between. */
@@ -20,7 +20,7 @@ export type DirectoryPickerEnv = Readonly<
 /** Host facts the backend choice is a pure function of, sampled once at boot. */
 export interface DirectoryPickerHostFacts {
   /** Effective webserver bind address (a concrete IP literal of one local interface). */
-  bindHost: HttpServerConfig['host']
+  bindHost: string
   /**
    * Whether the Connection trust policy admits a non-loopback authority (a
    * validated `trustedHosts` entry naming a remote hostname).
