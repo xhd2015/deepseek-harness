@@ -58,6 +58,7 @@
   ],
   "references": [
     { "path": "./packages/experimental/app-cast/tsconfig.client.json" },
+    { "path": "./packages/xhd2015-fork/client-composer" },
     { "path": "./packages/client/ui-action-cards" },
     { "path": "./packages/client/ui-creation-recommendations" },
     { "path": "./packages/experimental/client-ui-connectors/tsconfig.client.json" },
