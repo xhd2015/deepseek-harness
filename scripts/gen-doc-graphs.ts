@@ -562,6 +562,13 @@ const SERVICE_ROLES: ServiceRole[] = [
     note: 'Lists available models and initializes the account model selection.',
   },
   {
+    key: 'forkModelController',
+    pkg: 'xhd2015-fork-models-rpc',
+    title: 'Fork model default and catalog refresh',
+    mode: 'service',
+    note: 'Adds the deployment-default write and a forced provider-listing refresh to the models namespace, leaving the upstream catalog projection in place.',
+  },
+  {
     key: 'settingsController',
     pkg: 'api-settings-controller',
     title: 'Host settings-surface Remote controller',
