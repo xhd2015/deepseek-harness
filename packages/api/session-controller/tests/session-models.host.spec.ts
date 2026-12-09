@@ -5,6 +5,7 @@
  */
 import { AgentModel, modelSelectionProjectionDefinition } from '@deepseek-ai/dsh-agent'
 import { createInboxStub, createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { ModelController } from '@deepseek-ai/dsh-api-settings-controller'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 
@@ -25,7 +26,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionPromptRequest, SessionRequestId } from '../src/types.ts'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
-import { createSessionTestRemote } from './test-remote.ts'
+import { createServiceBackedSession, createSessionTestRemote } from './test-remote.ts'
 
 function request<P>(payload: P): P {
   return payload
@@ -143,6 +144,7 @@ async function harness(logged?: {
     ctx,
     inbox: createInboxStub(),
     whenIdle: vi.fn(() => Promise.resolve()),
+    pause: () => false, resumePaused: () => false,
     runMaintenance: async () => { throw new Error('unexpected maintenance') },
     send: vi.fn(),
     inject: vi.fn(),
@@ -347,6 +349,39 @@ describe('Web session model selection', () => {
     await ctx.fiber.dispose()
   })
 
+  it('lists a model the adapter refuses beside the ones it serves, without collapsing the route', async () => {
+    const { ctx } = await harness()
+    const refusal = 'reasoningEfforts names "ultra", which is not a reasoning level pi-ai knows'
+    ctx.llm.registerAdapter(['partial'], new class extends CatalogAdapter {
+      override resolveModel(provider: string, model: string) {
+        // The refusal is already in the listing, so metadata is never
+        // interrogated for it: resolving would reject, and that rejection is
+        // what would collapse the whole route into a provider failure.
+        if (model === 'refused') return Promise.reject(new Error(refusal))
+        return super.resolveModel(provider, model)
+      }
+    }('Partial', [
+      { provider: 'partial', id: 'served', name: 'Served Model' },
+      { provider: 'partial', id: 'refused', name: 'refused', unavailable: refusal },
+    ]))
+    await createSessionTestRemote(ctx, {
+      defaultModelSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-chat' }),
+      cwd: '/tmp',
+    })
+
+    const catalog = await new ModelController(ctx).catalog()
+    expect(catalog.failures).not.toContainEqual(expect.objectContaining({ id: 'partial' }))
+    expect(catalog.groups).toContainEqual({
+      id: 'partial',
+      name: 'Partial',
+      models: [
+        { id: 'served', name: 'Served Model' },
+        { id: 'refused', name: 'refused', unavailable: refusal },
+      ],
+    })
+    await ctx.fiber.dispose()
+  })
+
   it('rejects unlisted models and records validated selections for the next step', async () => {
     const { ctx, agent, sessionId } = await harness()
     const remote = await createSessionTestRemote(ctx, { defaultModelSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-chat' }), cwd: '/tmp' })
@@ -452,6 +487,82 @@ describe('Web session model selection', () => {
     expectValue(await remote.selectModel({ sessionId: second.sessionId, provider: 'deepseek-official', model: 'deepseek-chat' }))
     expect(agent.model.current()).toEqual(selection)
     expect(currentSelection(ctx, first.sessionId)).toEqual(selection)
+  })
+
+  it('records a Session-only initial selection through create and leaves the default alone', async () => {
+    const { ctx, agent: template } = await harness()
+    onTestFinished(() => ctx.fiber.dispose())
+    const saved: unknown[] = []
+    ctx.provide('workspaceRegistry', { get: () => undefined, list: () => [], archivedSessionIds: [] } as never)
+    const stored = { provider: 'deepseek-official', model: 'deepseek-chat' }
+    const remote = await createSessionTestRemote(ctx, {
+      defaultModelSelection: () => stored,
+      saveDefaultModelSelection: (selection) => { saved.push(selection) },
+      cwd: '/tmp',
+    })
+    ctx.agents.setFactory({
+      async createAgent(ownerCtx, options) {
+        const session = await createServiceBackedSession(ctx, options.sessionId, options.meta)
+        const agentOptions = options.agentOptions ?? {}
+        const projection = await ownerCtx.sessionProjections.register(modelSelectionProjectionDefinition)
+        const model = new AgentModel(() => projection.stateOf(session), session, agentOptions)
+        const agent: Agent = { ...template, id: session.id, session, ctx: ownerCtx, options: agentOptions, model }
+        await options.setup?.(ownerCtx, agent)
+        await ctx.agents.register(agent)
+        return { agent, dispose: () => Promise.resolve() }
+      },
+      resume: () => Promise.reject(new Error('unexpected resume')),
+      createFromData: () => Promise.reject(new Error('unexpected createFromData')),
+    })
+
+    const selected = { provider: 'deepseek-official', model: 'deepseek-reasoner', reasoningEffort: 'max' }
+    const created = expectValue(await remote.create({ cwd: '/tmp', modelSelection: selected }))
+    expect(created.modelSelection).toEqual(selected)
+    const agent = ctx.agents.get(created.sessionId)!
+    expect(agent.model.current()).toEqual(selected)
+    expect(agent.session.snapshotEvents().filter(event => event.type === 'model/selection'))
+      .toMatchObject([{ data: selected }])
+    // The deployment default never follows a creation-time choice.
+    expect(saved).toEqual([])
+    expect(ctx.agentDefaultModel.currentSelection()).toEqual(stored)
+
+    // A reuse that asks for the same choice adds no event.
+    const sessionCwd = agent.session.header.cwd!
+    expectValue(await remote.create({ cwd: sessionCwd, sessionId: created.sessionId, modelSelection: selected }))
+    expect(agent.session.snapshotEvents().filter(event => event.type === 'model/selection')).toHaveLength(1)
+
+    // A different choice on the same blank Session is refused.
+    expect(await remote.create({
+      cwd: sessionCwd,
+      sessionId: created.sessionId,
+      modelSelection: { provider: 'deepseek-official', model: 'deepseek-chat' },
+    })).toMatchObject({ ok: false, error: { code: 'session/model-conflict' } })
+  })
+
+  it('rejects an unavailable initial selection before creating a Session', async () => {
+    const { ctx, agent: template } = await harness()
+    onTestFinished(() => ctx.fiber.dispose())
+    const remote = await createSessionTestRemote(ctx, {
+      defaultModelSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-chat' }),
+      cwd: '/tmp',
+    })
+    const createAgent = vi.fn()
+    ctx.agents.setFactory({
+      createAgent,
+      resume: () => Promise.reject(new Error('unexpected resume')),
+      createFromData: () => Promise.reject(new Error('unexpected createFromData')),
+    })
+
+    for (const modelSelection of [
+      { provider: 'missing', model: 'reasoner' },
+      { provider: 'deepseek-official', model: 'missing' },
+    ]) {
+      expect(await remote.create({ cwd: '/tmp', modelSelection }))
+        .toMatchObject({ ok: false, error: { code: 'session/model-unavailable' } })
+    }
+    // Validation precedes creation, so no Agent was ever asked for.
+    expect(createAgent).not.toHaveBeenCalled()
+    void template
   })
 
   it('keeps a session on its logged selection when the Agent default differs', async () => {
