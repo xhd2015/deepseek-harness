@@ -179,6 +179,7 @@ export async function agentFor(ctx: Context, id = 'original', meta?: SessionHead
     followup: vi.fn<(message: UserMessage) => void>(), inject: vi.fn<(message: UserMessage) => void>(),
     send() {}, steer() {}, cancel() {},
     whenIdle: async () => {}, runMaintenance: operation => operation(new AbortController().signal),
+    pause: () => false, resumePaused: () => false,
   }
 }
 
