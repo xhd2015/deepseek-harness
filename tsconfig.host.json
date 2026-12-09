@@ -176,6 +176,7 @@
     "apps/web/tests/remote-settings.e2e.ts",
     "apps/web/tests/public-mount.e2e.ts",
     "apps/web/tests/workspace-new-session-folding.e2e.ts",
+    "apps/web/tests/web-open-draft.e2e.ts",
     "apps/web/tests/workspace-management.e2e.ts",
     "apps/web/tests/default-workspace.e2e.ts",
     "apps/web/tests/new-session-refused.e2e.ts",
@@ -198,6 +199,7 @@
     "apps/web/tests/sidebar-alignment.e2e.ts",
     "apps/web/tests/sidebar-title-hover-scroll.e2e.ts",
     "apps/web/tests/rail-search-expand.e2e.ts",
+    "apps/web/tests/deep-link-sidebar-collapse.e2e.ts",
     "apps/web/tests/conversation-column-overflow.e2e.ts",
     "apps/web/tests/ptc-round.e2e.ts",
     "apps/web/tests/ptc-escalation.e2e.ts",
@@ -353,6 +355,9 @@
     "scripts/client-bundle-purity.spec.ts"
   ],
   "references": [
+    { "path": "./packages/xhd2015-fork/web-open" },
+    { "path": "./packages/xhd2015-fork/auto-continue" },
+    { "path": "./packages/xhd2015-fork/models-rpc" },
     { "path": "./packages/boot/remote-config" },
     { "path": "./packages/experimental/im-bundle" },
     { "path": "./packages/experimental/im" },
