@@ -39,7 +39,8 @@ async function setup(interactions: ConnectionHandle['interactions'], allowed: bo
     throw new Error(`Unexpected call ${endpoint}`)
   })
   ctx.provide('connection', {
-    interactions, isLoopback: true, openWebSocket: () => { throw new Error('In-process transport') },
+    interactions, isLoopback: true, settingsTrusted: true, servesPage: false,
+    openWebSocket: () => { throw new Error('In-process transport') },
     generation: { getSnapshot: () => undefined, subscribe: () => () => {} },
     state: { getSnapshot: () => undefined, subscribe: () => () => {} },
     reconnect: () => {}, registerGenerationSource: () => () => {}, start: () => ({ stop: () => {} }), rpc: { open, call },

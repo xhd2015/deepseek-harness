@@ -180,6 +180,7 @@ export async function agentFor(ctx: Context, id = 'original', meta?: SessionHead
     wake: () => {},
     send() {}, steer() {}, cancel() {},
     whenIdle: async () => {}, runMaintenance: operation => operation(new AbortController().signal),
+    pause: () => false, resumePaused: () => false,
   }
 }
 

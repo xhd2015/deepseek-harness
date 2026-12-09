@@ -35,6 +35,7 @@ async function agentIn(ctx: Context, rawId: string, presetScope?: ScopeKey): Pro
     cancel: () => {},
     runMaintenance: task => task(new AbortController().signal),
     whenIdle: () => Promise.resolve(),
+    pause: () => false, resumePaused: () => false,
   }
 }
 
