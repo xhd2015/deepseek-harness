@@ -54,6 +54,7 @@ function fixture(running = false) {
     resumeQueue: vi.fn(),
     cancel: vi.fn(),
     rename: vi.fn(),
+    setThinkingCapAutoContinue: vi.fn(),
     loadOlder: vi.fn(),
     consumeOlder: vi.fn(),
     loadThrough: vi.fn(),

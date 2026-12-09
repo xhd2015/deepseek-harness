@@ -60,6 +60,7 @@ async function stubAgent(ctx: Context, cwd: string, name: string, inherited: rea
     inbox: unsupportedInbox(),
     send() {}, followup() {}, steer() {}, inject() {}, wake() {}, cancel() {},
     whenIdle: async () => {}, runMaintenance: task => task(new AbortController().signal),
+    pause: () => false, resumePaused: () => false,
   }
 }
 
