@@ -43,6 +43,11 @@ interface ModelRowProps {
   expanded: boolean
   /** The fields the card's last save refused that still fail, each with its message key. */
   failures: ReadonlyMap<ModelFailureField, ModelsKey>
+  /**
+   * Why this route's adapter refuses the model, when it named one. The row stays
+   * editable — the refused field is usually the one the message names.
+   */
+  adapterRefusal?: string | undefined
   disabled: boolean
   t: (key: ModelsKey) => string
   contextWindow: CapacityInput
@@ -220,6 +225,11 @@ export function ModelRow(props: ModelRowProps): ReactNode {
           )
           : null}
       </div>
+      {props.adapterRefusal !== undefined && (
+        <p role="alert" className={styles['modelRefusal']}>
+          {`${t('modelRefusal')}: ${props.adapterRefusal}`}
+        </p>
+      )}
     </div>
   )
 }
