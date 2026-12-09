@@ -17,7 +17,7 @@ export const name = 'host-authentication-token'
 /** Services owning request admission and the persistent signing key. */
 export const inject = ['connection', 'connection.authentication', 'credentials']
 
-/** Default browser and API cookie lifetime. */
+/** Default browser and API cookie lifetime, and the credential bypass. */
 export interface Config {
   /** Absolute cookie lifetime in days; default 30. */
   cookieMaxAgeDays: number
@@ -27,6 +27,11 @@ export interface Config {
   logoutRealm?: string
   /** Time to wait for graceful mux closure after Token commits a device revocation. */
   logoutCloseTimeoutMs?: number
+  /**
+   * Skip process-token and cookie checks. Host and Origin trust still apply,
+   * so enable it only behind an outer proxy that authenticates the caller.
+   */
+  disableAuth?: boolean
 }
 
 type ResolvedConfig = Config & Required<Pick<Config, 'browserLogout' | 'logoutCloseTimeoutMs'>>
@@ -37,6 +42,7 @@ export const Config: z<Partial<Config>, ResolvedConfig> = z.object({
   browserLogout: z.union(['none', 'revoke']).default('revoke'),
   logoutRealm: z.string().min(1),
   logoutCloseTimeoutMs: z.natural().min(1).max(2_147_483_647).default(3000),
+  disableAuth: z.boolean().default(false),
 })
 
 /**
@@ -46,7 +52,7 @@ export const Config: z<Partial<Config>, ResolvedConfig> = z.object({
  */
 export async function apply(ctx: Context, config: Config): Promise<void> {
   const resolved = Config(config)
-  const auth = await BrowserAuth.create(ctx[Context.root], ctx.credentials, resolved.cookieMaxAgeDays)
+  const auth = await BrowserAuth.create(ctx[Context.root], ctx.credentials, resolved.cookieMaxAgeDays, resolved.disableAuth)
   const apiPeers = new Map<PeerScope['id'], PeerScope>()
   const peers = new TokenLoginPeers(ctx, resolved.logoutCloseTimeoutMs)
   const directory = (): string => {
@@ -77,6 +83,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   ctx.connection.authentication.register({
     authenticate(request) {
       const secure = ctx.get('webServer')?.protocol === 'https:'
+      if (auth.authenticatesOwner(request)) return ctx.connection.browserPeer
       const browser = auth.authenticateBrowser(request, secure)
       if (browser !== undefined) {
         return peers.admit(request, browser, browserDeviceIdentity(browser, request, secure))

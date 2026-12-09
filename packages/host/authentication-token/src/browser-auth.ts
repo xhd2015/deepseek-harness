@@ -19,6 +19,7 @@ const AUTH_RECORD_KEY = credentialKey('client-connection', 'browser-session')
 const DAY_MILLISECONDS = 24 * 60 * 60 * 1000
 const SECRET_BYTES = 32
 const TOKEN_QUERY = 'token'
+const SESSION_QUERY = 'session'
 const COOKIE_PREFIX = 'dsh-auth-'
 /** Exactly the names `cookieName` generates: the prefix and an unpadded base64url SHA-256 digest. */
 const GENERATED_COOKIE_NAME = new RegExp(`^${COOKIE_PREFIX}[A-Za-z0-9_-]{43}$`, 'u')
@@ -186,6 +187,21 @@ function tokenMatches(actual: string, expected: string): boolean {
   return actualBytes.byteLength === expectedBytes.byteLength && timingSafeEqual(actualBytes, expectedBytes)
 }
 
+function redirectLocation(url: URL): string {
+  const sessions = url.searchParams.getAll(SESSION_QUERY)
+  if (sessions.length !== 1) return './'
+  const session = sessions[0]
+  if (session === undefined || session === '' || !/^[A-Za-z0-9._:-]+$/u.test(session)) return './'
+  return `./?${SESSION_QUERY}=${encodeURIComponent(session)}`
+}
+
+function bearerToken(request: ConnectionTrustRequest): string | undefined {
+  const value = header(request.headers, 'authorization')
+  if (value === undefined) return undefined
+  const match = /^Bearer +(\S+)$/u.exec(value)
+  return match?.[1]
+}
+
 function cookieName(authority: string): string {
   return COOKIE_PREFIX + encodeBase64Url(createHash('sha256').update(authority).digest())
 }
@@ -339,6 +355,7 @@ export class BrowserAuth {
     processOwner: object,
     private readonly secret: Buffer,
     maxAgeDays: number,
+    private readonly disableAuth: boolean,
   ) {
     this.launchToken = processLaunchToken(processOwner)
     this.maxAgeMilliseconds = maxAgeDays * DAY_MILLISECONDS
@@ -354,14 +371,17 @@ export class BrowserAuth {
    * @param processOwner - root application context retaining one token across Token plugin reloads.
    * @param credentials - persistent credential provider for the Web profile.
    * @param maxAgeDays - positive absolute browser-cookie lifetime in days.
+   * @param disableAuth - skip process-token and cookie checks; Host and Origin
+   *   trust still apply. Use only behind an outer proxy that authenticates.
    * @returns initialized authentication owner with the process owner's launch token.
    */
   static async create(
     processOwner: object,
     credentials: CredentialProvider,
     maxAgeDays: number,
+    disableAuth = false,
   ): Promise<BrowserAuth> {
-    return new BrowserAuth(processOwner, await initializeSecret(credentials), maxAgeDays)
+    return new BrowserAuth(processOwner, await initializeSecret(credentials), maxAgeDays, disableAuth)
   }
 
   /**
@@ -382,8 +402,19 @@ export class BrowserAuth {
    */
   authenticatedUrl(baseUrl: string): string {
     const url = new URL(baseUrl)
-    url.searchParams.set(TOKEN_QUERY, this.launchToken)
+    if (!this.disableAuth) url.searchParams.set(TOKEN_QUERY, this.launchToken)
     return url.href
+  }
+
+  /**
+   * Whether a request acts as the process owner without a browser login.
+   * @param request - carrier supplying the Authorization header.
+   * @returns true when the credential bypass is enabled, or the Bearer credential is this process's launch token.
+   */
+  authenticatesOwner(request: ConnectionTrustRequest): boolean {
+    if (this.disableAuth) return true
+    const bearer = bearerToken(request)
+    return bearer !== undefined && tokenMatches(bearer, this.launchToken)
   }
 
   /**
@@ -406,6 +437,7 @@ export class BrowserAuth {
   authorizeIndex(
     req: ConnectionIndexRequest, res: ConnectionIndexResponse, secure = false,
   ): boolean | Promise<boolean> {
+    if (this.disableAuth) return true
     /* v8 ignore next -- node:http always supplies url on server requests. */
     const url = new URL(req.url ?? '/', 'http://dsh.invalid')
     const tokens = url.searchParams.getAll(TOKEN_QUERY)
@@ -422,7 +454,7 @@ export class BrowserAuth {
     }
     if (browser?.state === 'allowed') {
       if (!tokens.length) return true
-      res.writeHead(303, { 'cache-control': 'no-store', 'location': './', 'referrer-policy': 'no-referrer' })
+      res.writeHead(303, { 'cache-control': 'no-store', 'location': redirectLocation(url), 'referrer-policy': 'no-referrer' })
       res.end()
       return false
     }
@@ -443,6 +475,8 @@ export class BrowserAuth {
       authority, issuedAt, expiresAt: issuedAt + this.maxAgeMilliseconds,
     }
     const send = (): false => {
+      /* v8 ignore next -- node:http always supplies url on server requests. */
+      const url = new URL(req.url ?? '/', 'http://dsh.invalid')
       const value = encodeCookie(payload, this.secret)
       const name = cookieName(authority)
       const minted = sessionCookie(name, value, payload.expiresAt, Math.floor(this.maxAgeMilliseconds / 1000), secure)
@@ -451,7 +485,7 @@ export class BrowserAuth {
       res.writeHead(303, {
         'accept-ch': BROWSER_DEVICE_HINTS,
         'cache-control': 'no-store',
-        'location': './',
+        'location': redirectLocation(url),
         'referrer-policy': 'no-referrer',
         // A lone cookie stays one string for callers that read a single Set-Cookie value.
         'set-cookie': superseded.length === 0 ? minted : [minted, ...superseded],
