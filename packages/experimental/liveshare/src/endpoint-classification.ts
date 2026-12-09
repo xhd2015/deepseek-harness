@@ -42,10 +42,12 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'llm/listProviders': 'reader-global-read', // the page lists providers
   'desktopFiles/canOpen': 'reader-global-read', // the page asks whether a path can be opened
   'models/catalog': 'reader-global-read', // the page reads the model catalog
+  'models/initializeDefaultModel': 'owner-only', // owner initializes the deployment default model
   'pluginEvents/follow': 'reader-global-read', // the page follows the plugin graph; the Host sends a non-owner schema defaults, never configured values
   'productAnalytics/enabled': 'reader-global-read', // the page asks whether this host accepts analytics
   'productAnalytics/report': 'reader-global-read', // the page reports its own product events
   'productAnalytics/watchPolicy': 'reader-global-read', // the page follows the analytics policy
+  'session/status': 'reader-global-read', // reader asks which visible Sessions run a turn
   'speech/cancelPreparation': 'reader-global-read', // the page cancels its recognizer preparation
   'speech/catalog': 'reader-global-read', // the page reads recorder providers and limits
   'speech/follow': 'reader-global-read', // the page follows recognizer readiness
@@ -80,6 +82,7 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'session/observeProjections': 'reader-session-read', // the page follows visible Session projections
   'session/observeState': 'reader-session-read', // the page follows a visible Session's passive state
   'session/state': 'reader-session-read', // the page reads a visible Session's passive state
+  'session/getDraft': 'reader-session-read', // the page reads the durable composer draft of a visible Session
   'session/wait': 'reader-session-read', // the page waits on a visible Session's passive state
   'toolResults/watch': 'reader-session-read', // the page inspects retained tool results of a visible Session
 
@@ -87,8 +90,11 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'workspace/follow': 'reader-workspace-read', // the page follows a Workspace holding a visible Session (also granted globally)
 
   // ── reader-session-input ─────────────────────────────────────────────────────────────
+  'session/setDraft': 'reader-session-input', // the reader replaces the draft of a Session it may prompt
   'session/prompt': 'reader-session-input', // the reader prompts the confined source (either tier) or its own child under its ceiling
   'session/cancel': 'reader-session-input', // the reader stops its own child; a concrete source cancel is performed by the share host
+  'session/inject': 'reader-session-input', // injected messages reach the model exactly like a prompt, so they need the same grant
+  'session/edit': 'owner-only', // rewriting committed history is not input; it changes what an earlier turn already said
 
   // ── reader-fork ─────────────────────────────────────────────────────────────
   'session/fork': 'reader-fork', // the owner allowsFork switch decides the source and the reader’s own forks
@@ -117,11 +123,17 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'account/watchExpiry': 'owner-only', // owner account and sign-in; the served page never reads it
   'commands/execute': 'owner-only', // owner executes a slash command
   'job/kill': 'owner-only', // owner background jobs
+  'session/compactIntoNew': 'owner-only', // owner resets a Session into a compacted seed
   'session/create': 'owner-only', // owner creates a Session
-  'models/initializeDefaultModel': 'owner-only', // owner initializes the deployment default model
+  'session/createWithInput': 'owner-only', // owner creates a Session and leaves its first input
+  'models/refreshModelCatalog': 'owner-only', // a forced provider round-trip is not a viewer action
   'desktopFiles/open': 'owner-only', // owner opens or reveals a Host path on the desktop
   'session/search': 'owner-only', // owner searches across Sessions
+  'session/pause': 'owner-only', // owner suspends a live turn
+  'session/unpause': 'owner-only', // owner continues a paused turn
+  'models/selectDefaultModel': 'owner-only', // owner saves the deployment default model
   'session/selectModel': 'owner-only', // owner selects a Session model
+  'session/setThinkingCapAutoContinue': 'owner-only', // owner sets the Session auto-continue policy
   'session/updateQueue': 'owner-only', // owner edits queued input
   'desktopFiles/applications': 'owner-only', // owner lists a Host file's desktop applications
   'sessionStatus/follow': 'owner-only', // owner reading reminders
