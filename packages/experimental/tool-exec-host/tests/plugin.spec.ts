@@ -98,6 +98,8 @@ async function agent(ctx: Context, seed?: readonly SessionEvent[]): Promise<Agen
     followup: () => {}, steer: () => {}, inject: () => {}, send: () => {}, cancel() {},
     runMaintenance: task => task(new AbortController().signal),
     whenIdle: () => Promise.resolve(),
+    pause: () => false,
+    resumePaused: () => false,
   }
   await ctx.agents.register(value)
   return value
