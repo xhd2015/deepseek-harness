@@ -170,6 +170,24 @@ interface SessionEventMap {
    * so tolerating concurrent writers needs a signal beyond the log.
    */
   'session/end-seed': { inherited?: true }
+  /**
+   * Rewrites the model-visible content of existing surface messages, or removes
+   * them from the surface, without changing any message's identity: the surface
+   * node keeps its original seq. Model requests and derived history read the
+   * projected result, so an edit that happens while a turn runs takes effect on
+   * the next step rather than mid-step.
+   *
+   * Each target must name a current surface node. A target that a later
+   * compaction shadowed is skipped rather than refused: the edit was valid when
+   * it was written, and a compaction must not turn committed history into a log
+   * that refuses to load.
+   *
+   * This event is NOT ignorable. A reader that skips it would show the
+   * pre-edit text as if the edit never happened, which is a wrong history rather
+   * than a rejected one, so a build that cannot interpret it must refuse the log.
+   * @messageProjection
+   */
+  'message/edit': { edits: readonly MessageEdit[] }
 }
 ```
 
@@ -374,8 +392,11 @@ interface SessionMessageProjectionContext {
   events: readonly SessionEvent[]
   /** Absolute sequence of the window's first event. */
   baseSeq: SessionLogOffset
-  /** Previously projected messages keyed by their original event sequences. */
-  messages: ReadonlyMap<SessionSeq, Message>
+  /**
+   * Previously projected messages keyed by their original event sequences.
+   * A `null` entry means an edit removed that message from model history.
+   */
+  messages: ReadonlyMap<SessionSeq, Message | null>
 }
 ```
 
@@ -389,10 +410,12 @@ interface SessionMessageProjection<T extends SessionEventType = SessionEventType
    * message identities and publish immutable copies without mutating the input.
    * @param event - candidate event, not yet applied to the supplied history.
    * @param context - history preceding this decision.
-   * @returns changed current messages keyed by their original sequences.
+   * @returns changed current messages keyed by their original sequences. A
+   * `null` value removes that message from model history while the surface node,
+   * and therefore its seq, stays in place.
    * @throws when the durable decision cannot be applied to this history.
    */
-  project(event: SessionEvent<T>, context: SessionMessageProjectionContext): ReadonlyMap<SessionSeq, Message>
+  project(event: SessionEvent<T>, context: SessionMessageProjectionContext): ReadonlyMap<SessionSeq, Message | null>
 }
 ```
 
@@ -450,8 +473,11 @@ interface SurfaceFoldResult {
   nodes: SessionSeq[]
   /** Replacement operations in event order. */
   replacements: SurfaceFoldReplacement[]
-  /** Immutable projected messages, keyed by their original event sequences. */
-  projectedMessages: ReadonlyMap<SessionSeq, Message>
+  /**
+   * Immutable projected messages, keyed by their original event sequences.
+   * A `null` entry means an edit removed that message from model history.
+   */
+  projectedMessages: ReadonlyMap<SessionSeq, Message | null>
 }
 ```
 
@@ -593,15 +619,14 @@ interface Session {
    *
    * @param type - The event type (key of {@link SessionEventMap}).
    * @param data - The event payload; must be JSON-serializable.
-   * @param opts - Surface metadata: `surfaceOp` controls how the event enters
-   *   the ordered surface; `sourceEventSeqs` lists the seq numbers of earlier
-   *   events this one derives from. REQUIRED for
-   *   {@link SurfaceEventType} events (every message-producing event must
-   *   declare how it joins the surface, the sole source of derived model
-   *   history) and
-   *   rejected by the compiler for non-surface types like `turn/start` or
-   *   `assistant/attempt`. Assistant messages embed their exact provider
-   *   stream and cannot cite top-level source events.
+   * @param opts - For {@link SurfaceEventType} events, required surface
+   *   metadata: `surfaceOp` controls how the event enters the ordered surface;
+   *   `sourceEventSeqs` lists the seq numbers of earlier events this one
+   *   derives from (every message-producing event must declare how it joins
+   *   the surface, the sole source of derived model history). Assistant
+   *   messages embed their exact provider stream and cannot cite top-level
+   *   source events. For log-only types, an optional {@link LogOnlyAppendOptions}
+   *   may mark the record `ignorable` so an older reader can skip it.
    * @returns the logged event — its assigned `seq`/`time` plus the SNAPSHOT of
    *   `data` that entered the log, so reading `event.data` back sees the logged
    *   value, never the caller's still-mutable input.
@@ -625,9 +650,8 @@ interface Session {
   append<T extends SessionEventType>(
     type: T,
     data: SessionEventMap[T],
-    ...opts: T extends SurfaceEventType ? [opts: SurfaceIntent<T>] : []
+    ...opts: T extends SurfaceEventType ? [opts: SurfaceIntent<T>] : [opts?: LogOnlyAppendOptions]
   ): SessionEvent<T>
-
   /**
    * The {@link EpochHeader} in force after the log's last header event — the
    * header the NEXT request will be compared against — or undefined before
@@ -763,17 +787,17 @@ declare class Session implements SessionInterface {
   get currentBatchPublication(): SessionEvent | undefined;
   append(inputs: readonly SessionEventInput[]): readonly SessionEvent[];
   append<T extends SessionEventType>(
-      type: T,
-      data: SessionEventMap[T],
-      ...opts: T extends SurfaceEventType ? [opts: SurfaceIntent<T>] : []
-    ): SessionEvent<T>;
+    type: T,
+    data: SessionEventMap[T],
+    ...opts: T extends SurfaceEventType ? [opts: SurfaceIntent<T>] : [opts?: LogOnlyAppendOptions]
+  ): SessionEvent<T>;
   /**
-     * The {@link EpochHeader} in force after the log's last header event — the
-     * header the NEXT request will be compared against — or undefined before
-     * the first `request/header` snapshot. Read from the `requestHeader` state
-     * the Store registers on `sessionData`.
-     * @returns the immutable header, or undefined when no header event exists yet.
-     */
+   * The {@link EpochHeader} in force after the log's last header event — the
+   * header the NEXT request will be compared against — or undefined before
+   * the first `request/header` snapshot. Read from the `requestHeader` state
+   * the Store registers on `sessionData`.
+   * @returns the immutable header, or undefined when no header event exists yet.
+   */
   requestHeader(): EpochHeader | undefined;
   /**
      * Return the latest resolved route metadata, or `undefined` before the first
@@ -1229,11 +1253,52 @@ resolveAgent(sessionId: SessionId): Promise<ApiSessionAgentResult>
 @Remote('search') async search(request: SessionSearchRequest, signal: AbortSignal): Promise<SessionSearchValue>
 
 /**
+ * Report whether each named or loaded Session is running a turn, without
+ * listing, resuming, or projecting. The answer names only Sessions whose
+ * Agent this caller admits, so an omitted id is unknown here rather than
+ * idle, and a reader with its own liveness source keeps that source.
+ * @param request - Session ids to report, or every loaded Agent when omitted.
+ * @returns the running flag of each admitted Session that currently has an Agent.
+ */
+@Remote('status') status(request: SessionStatusRequest): SessionStatusValue
+
+/**
  * Create one ordinary Session for a new conversation, reusing the named blank Session while it is reusable.
  * @param request - optional blank Session to reuse, location, and Agent preset.
  * @returns the created or reused Session identity and its preset when configured.
  */
 @Remote('create') create(request: SessionCreateRequest): Promise<SessionCreateValue>
+
+/**
+ * Create a Session with its first input already in place: a draft pending in
+ * the composer, or a prompt submitted, together with that input's images.
+ *
+ * This composes `create` with the draft store or `prompt` rather than reaching
+ * into the Agent, so a Session created here is indistinguishable from one
+ * created by its own RPC and given input by the next. A draft admits no
+ * prompt: the images are stored and left pending, and submitting remains the
+ * composer's own act. Nothing is rolled back when the input fails: the Session
+ * id is already published, so the caller retries the input against it instead
+ * of leaking a second Session.
+ * @param request - where to create, which input, and that input's images.
+ * @param signal - caller cancellation before any input is written.
+ * @returns the created Session, and why its input failed when it did.
+ */
+@Remote('createWithInput') async createWithInput( request: SessionCreateWithInputRequest, signal: AbortSignal, ): Promise<SessionCreateWithInputValue>
+
+/**
+ * Read durable composer text without resuming the Session or changing its transcript.
+ * @param request - Session identity.
+ * @returns saved text, or empty text when no draft exists.
+ */
+@Remote('getDraft') getDraft(request: SessionDraftRequest): Promise<SessionDraftValue>
+
+/**
+ * Replace durable composer text without admitting a prompt; dependent writes must be serialized by callers.
+ * @param request - Session identity and text; empty text clears the record.
+ * @returns the text after this write is durable.
+ */
+@Remote('setDraft') setDraft(request: SessionSetDraftRequest): Promise<SessionDraftValue>
 
 /**
  * Select one Session-local model after explicitly resuming the Session; save the default in the background.
@@ -1243,6 +1308,13 @@ resolveAgent(sessionId: SessionId): Promise<ApiSessionAgentResult>
 @Remote('selectModel') selectModel(request: SessionSelectModelRequest): Promise<SessionSelectModelValue>
 
 /**
+ * Record this Session's thinking-cap auto-continue policy.
+ * @param request - Session identity and requested policy.
+ * @returns the stored policy and the durable seq the Client applies.
+ */
+@Remote('setThinkingCapAutoContinue') setThinkingCapAutoContinue( request: SessionSetThinkingCapAutoContinueRequest, ): Promise<SessionSetThinkingCapAutoContinueValue>
+
+/**
  * Rename one Session after explicitly resuming it.
  * @param request - Session identity and proposed title.
  * @returns the accepted title and durable event sequence.
@@ -1250,11 +1322,16 @@ resolveAgent(sessionId: SessionId): Promise<ApiSessionAgentResult>
 @Remote('rename') rename(request: SessionRenameRequest): Promise<SessionRenameValue>
 
 /**
- * Fork one cold-readable exact event prefix into a new Session. An omitted
- * boundary selects the latest completed-turn prefix; an open cut receives
- * synthetic fork closers.
- * @param request - source Session, optional exact inclusive event boundary, migration preflight choice, and child origin.
- * @returns the new Session identity.
+ * Reset one Session into a new one seeded with its compacted context.
+ * @param request - source Session identity and optional child cwd.
+ * @returns the child identity and whether a compaction ran.
+ */
+@Remote('compactIntoNew') compactIntoNew(request: SessionCompactIntoNewRequest): Promise<SessionCompactIntoNewValue>
+
+/**
+ * Copy a Session's history into a new child Session, optionally compacted.
+ * @param request - source Session identity, child cwd, and whether a migration may be skipped.
+ * @returns the child identity and whether a compaction ran.
  */
 @Remote('fork') fork(request: SessionForkRequest): Promise<SessionForkValue>
 
@@ -1265,6 +1342,24 @@ resolveAgent(sessionId: SessionId): Promise<ApiSessionAgentResult>
  * @returns acknowledgement that the Agent accepted the prompt.
  */
 @Remote('prompt') async prompt(request: SessionPromptRequest, signal: AbortSignal): Promise<SessionPromptValue>
+
+/**
+ * Commit one injected transcript batch (user, thinking, assistant) and let the
+ * Agent run on it. Accepted whether the Agent is idle or already running.
+ * @param request - Session identity, idempotency key, and the ordered batch.
+ * @param signal - caller cancellation before the batch is committed.
+ * @returns committed seqs in batch order and whether the Agent acts unprompted.
+ */
+@Remote('inject') inject(request: SessionInjectRequest, signal: AbortSignal): Promise<SessionInjectValue>
+
+/**
+ * Rewrite or remove already-produced messages, then let the Agent act on the
+ * edited history.
+ * @param request - session, idempotency key, and the ordered changes.
+ * @param signal - request cancellation.
+ * @returns the committed record seq and whether a run was started.
+ */
+@Remote('edit') edit(request: SessionEditRequest, signal: AbortSignal): Promise<SessionEditValue>
 
 /**
  * Read one image from the attachment store after gateway authorization.
@@ -1286,6 +1381,20 @@ resolveAgent(sessionId: SessionId): Promise<ApiSessionAgentResult>
  * @returns acknowledgement that cancellation was requested.
  */
 @Remote('cancel') cancel(request: SessionCancelRequest): SessionCancelValue
+
+/**
+ * Suspend one live turn without ending the Session.
+ * @param request - Session whose turn is paused.
+ * @returns acknowledgement that the pause was admitted.
+ */
+@Remote('pause') pause(request: SessionPauseRequest): SessionPauseValue
+
+/**
+ * Continue one paused Session without admitting a new message.
+ * @param request - Session whose paused turn is continued.
+ * @returns acknowledgement that the continuation started.
+ */
+@Remote('unpause') unpause(request: SessionUnpauseRequest): Promise<SessionUnpauseValue>
 
 /**
  * Read one cold-safe, message-aligned Session history page.

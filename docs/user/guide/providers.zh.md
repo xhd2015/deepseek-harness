@@ -156,7 +156,7 @@ DeepSeek 将省略的 `inputModalities` 视为纯文本，并拒绝空列表。�
               max: max
 ```
 
-每个键都是菜单提供的一个等级，其值是在协议上以 `reasoning_effort` 发送的写法，因此 `max: xhigh` 可以为自有一套词汇的网关重命名某个等级。只有模型支持关闭思考时才声明 `off`；它是唯一可以留空的等级。路由的 `reasoning` 是会话尚未选择等级时采用的等级。未设置时，声明了 `off` 的模型从 off 开始，其他模型没有起始等级。在选择器中选定某个等级后，它会与模型一起保存为新会话的默认值。
+每个键都是菜单提供的一个等级，其值是在协议上以 `reasoning_effort` 发送的写法，因此 `max: xhigh` 可以为自有一套词汇的网关重命名某个等级。键必须是 pi-ai 自身的等级——`off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`；集合之外的键只会拒绝那一个模型，而不会拒绝整个段：该路由的其他模型继续提供服务，模型选择器会列出被拒绝的模型并置灰、同时显示原因，Models 页面也在对应行上显示同一段文字。只有 `off` 可以留空，因为对多数端点来说，不思考就是不传该参数。路由的 `reasoning` 是会话尚未选择等级时采用的等级；在选择器中选定某个等级后，它会与模型一起保存为新会话的默认值。
 
 留空的 `off` 发送什么取决于路由的 API 协议：`openai-responses` 发送 `reasoning.effort: "none"`，`anthropic-messages` 发送 `thinking: {type: disabled}`，`openai-completions` 什么都不发送，这只能让「按请求才思考」的模型停下来。在两种 OpenAI 协议上，给 `off` 一个值则改为发送该值。模型拒绝这一指令时，选择 off 或未指定等级的请求都会失败，应从该模型删除 `off`。未声明 `off` 时，未指定等级的请求在 `openai-responses`、`anthropic-messages` 和 `openai-completions` 上不带任何推理参数，等级由端点决定。例外是 `compat.thinkingFormat` 的 `zai`、`qwen`、`qwen-chat-template` 三个取值和 Gemini 协议：无论是否声明 `off`，它们都会发送各自的关闭字段或最低等级。在 `openai-completions` 上，对于「不明确关闭就会思考」的模型——例如 OpenAI 兼容网关后面的 DeepSeek V4——需要 `compat.thinkingFormat: deepseek`：它让 `off` 发送 `thinking: {type: disabled}`，其他每个等级则在 effort 之外再发送 `thinking: {type: enabled}`：
 
