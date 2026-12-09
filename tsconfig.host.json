@@ -60,6 +60,9 @@
     "scripts/fixtures/client-package-consumer/**"
   ],
   "references": [
+    { "path": "./packages/xhd2015-fork/web-open" },
+    { "path": "./packages/xhd2015-fork/auto-continue" },
+    { "path": "./packages/xhd2015-fork/models-rpc" },
     { "path": "./packages/boot/remote-config" },
     { "path": "./packages/experimental/im-bundle" },
     { "path": "./packages/experimental/im" },
