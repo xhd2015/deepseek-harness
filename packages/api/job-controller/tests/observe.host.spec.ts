@@ -247,6 +247,7 @@ describe('JobController', () => {
       cancel: () => {},
       runMaintenance: task => task(new AbortController().signal),
       whenIdle: () => Promise.resolve(),
+      pause: () => false, resumePaused: () => false,
     }
     await registerTestAgent(ctx, owner)
     return owner
