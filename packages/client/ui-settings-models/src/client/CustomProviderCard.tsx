@@ -86,6 +86,8 @@ export interface CustomProviderCardProps {
   protocols: readonly string[]
   /** Reasoning levels the adapter's schema accepts, in escalation order; empty shows no reasoning control. */
   reasoningLevels: readonly string[]
+  /** Settings namespace this card writes. Defaults to `llm-pi-ai`. */
+  settingsNs?: string
   /**
    * Revision of the `llm-pi-ai` user section this card opened at, sent with
    * the create so a route another tab declared meanwhile is a refusal rather

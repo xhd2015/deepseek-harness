@@ -82,6 +82,12 @@ export interface ProviderEditorProps {
    * override every one of them and the card does not offer it.
    */
   declared?: boolean
+  /**
+   * Why this route's adapter refuses each named model, keyed by model id.
+   * Shown on the matching model row: the row survives a refusal so the field
+   * the message names is the one in front of the user.
+   */
+  modelErrors?: Record<string, string>
   /** The owning namespace view (schema, layers, secrets). */
   namespace: SettingsNamespaceView
   /**
@@ -584,6 +590,7 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
                 : (
                   <ModelListEditor
                     {...catalogProps}
+                    {...props.modelErrors === undefined ? {} : { modelErrors: props.modelErrors }}
                     catalogProvider={props.declared === true ? undefined : props.provider}
                     reasoningLevels={reasoning.levels}
                     reasoningLevelsOnly={reasoning.levelsOnly}
