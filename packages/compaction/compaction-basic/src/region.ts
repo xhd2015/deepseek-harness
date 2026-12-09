@@ -16,7 +16,7 @@ import {
   toolPairingBalancedAfter,
   toolPairingBalancedBefore,
 } from '@deepseek-ai/dsh-compaction'
-import type { CompactionResult } from '@deepseek-ai/dsh-compaction'
+import type { CompactionBudget, CompactionResult } from '@deepseek-ai/dsh-compaction'
 import type { CommandId } from '@deepseek-ai/dsh-commands/types'
 import { CONTEXT_WINDOW_EXCEEDED_CODE, LlmError, createUserMessage, errorChain, freezeMessage } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, Message, ToolResultMessage, UserMessage } from '@deepseek-ai/dsh-llm'
@@ -82,6 +82,8 @@ interface CompactionTransactionOptions {
   readonly flush?: () => Promise<void>
   /** Manual command that initiated this transaction, when present. */
   readonly sourceCommandId?: CommandId
+  /** Pressure budget that admitted an automatic trigger, when one did. */
+  readonly budget?: CompactionBudget
   /** Most tokens of recent dialogue the checkpoint may quote; `0` quotes none. */
   readonly quoteTokens: number
   /** Whether that quote precedes the summary instead of following it. */
@@ -183,6 +185,8 @@ function unreadStepIndex(session: Session, surfaceNodes: readonly SessionSeq[]):
  * @param measurement - unified pressure and surface measurement from the conversation meter.
  * @param retainTokens - route-priced tokens of the newest nodes to keep as messages; `0` keeps none.
  * @param keepUnread - whether tool results no assistant message has followed stay behind the range.
+ * @param allowCheckpoint - whether a checkpoint boundary may end a retry range; the caller
+ *   rejects a checkpoint-only range that cannot close the remaining pressure.
  * @returns the inclusive positional seq range to compact with its route-priced
  *   tokens, or `null` when the surface holds no answered history.
  */
@@ -191,6 +195,7 @@ export function selectCompactableRange(
   measurement: TokenMeasurement,
   retainTokens: number,
   keepUnread: boolean,
+  allowCheckpoint = false,
 ): { start: SessionSeq; end: SessionSeq; tokens: number } | null {
   const pricedNodes = measurement.nodes
   if (pricedNodes.length === 0) return null
@@ -217,8 +222,10 @@ export function selectCompactableRange(
     const event = surfaceEvent(session, seq)
     // The unread step's assistant message has answered the node before it, whatever its
     // type. A checkpoint there holds nothing a new summary could add to.
+    const checkpoint = event.type === 'user/message' && isCompactCheckpointSource(event.data.source)
     const answered = isAssistantReply(session, event) || event.type === 'tool/result'
-      || (keepFromIdx === unreadIdx && !(event.type === 'user/message' && isCompactCheckpointSource(event.data.source)))
+      || (keepFromIdx === unreadIdx && !checkpoint)
+      || (allowCheckpoint && checkpoint)
     if (answered && toolPairingBalancedAfter(session, seq)) break
     keepFromIdx -= 1
   }
@@ -231,6 +238,44 @@ export function selectCompactableRange(
   const tokens = pricedNodes.slice(firstIdx, keepFromIdx).reduce((total, node) => total + node.tokens, 0)
   return { start: first, end: cutoff, tokens }
 }
+
+/**
+ * Route-priced total of a selected span when every node is a compaction
+ * checkpoint, or `null` when the span contains any other history.
+ * @param session - session supplying the events behind `measurement.nodes`.
+ * @param measurement - the same measurement `selectCompactableRange` used.
+ * @param range - inclusive seq range returned by `selectCompactableRange`.
+ * @returns the span's `tokens` sum, or `null` when it is not checkpoint-only.
+ */
+export function checkpointOnlyRangePrice(
+  session: Session,
+  measurement: TokenMeasurement,
+  range: { start: SessionSeq; end: SessionSeq },
+): number | null {
+  const startIdx = measurement.nodes.findIndex(node => node.seq === range.start)
+  const endIdx = measurement.nodes.findIndex(node => node.seq === range.end)
+  if (startIdx === -1 || endIdx === -1 || startIdx > endIdx) {
+    throw new Error(
+      `compaction: selected range ${range.start}-${range.end} is not on the measured surface`,
+    )
+  }
+  let price = 0
+  for (let index = startIdx; index <= endIdx; index += 1) {
+    // `startIdx`/`endIdx` come from this same `nodes` array, so the slot exists.
+    // oxlint-disable-next-line typescript/no-non-null-assertion
+    const node = measurement.nodes[index]!
+    // Surface nodes are current log seqs, so the event exists.
+    // Existing Session history read; migration deferred.
+    // oxlint-disable-next-line typescript/no-non-null-assertion, typescript/no-deprecated
+    const event = session.eventAt(node.seq)!
+    if (event.type !== 'user/message' || !isCompactCheckpointSource(event.data.source)) {
+      return null
+    }
+    price += node.tokens
+  }
+  return price
+}
+
 
 /**
  * Run the single compaction transaction over one selected positional span.
@@ -285,7 +330,9 @@ export async function compactSurfaceRegion(
     ...options.sourceCommandId === undefined ? {} : { sourceCommandId: options.sourceCommandId },
     turn: owner,
   }
-  const startEvent = session.append('compaction/start', lifecycle)
+  const startEvent = session.append('compaction/start', options.budget === undefined
+    ? lifecycle
+    : { ...lifecycle, budget: options.budget })
   const assertStable: StabilityCheck = options.stability === 'whole-surface'
     ? assertWholeSurfaceUnchanged
     : assertSelectedSpanStable

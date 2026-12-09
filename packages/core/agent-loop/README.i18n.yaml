@@ -33,8 +33,8 @@
   en: 21547fd3591f1ff7
   zh: 80b622e5a0827505
 /deepseek-ai-dsh-agent-loop/understand-the-implementation/source-map:
-  en: 3a851a85389fca78
-  zh: 5aa8f9c1dd335604
+  en: 0ab7f7441146eac2
+  zh: 202311c68f555c54
 /deepseek-ai-dsh-agent-loop/understand-the-implementation/creation-and-teardown:
   en: 466445c5dc8700e3
   zh: ee5f0c8279c21aca
@@ -82,7 +82,7 @@
   zh: ec15695304f25f38
 /deepseek-ai-dsh-agent-loop/model-experience/retained-message-history/what-the-model-sees:
   en: 0a36273eff0815fd
-  zh: 1aa1e856d8b1afc9
+  zh: c271f1f9b1d156c3
 /deepseek-ai-dsh-agent-loop/model-experience/retained-message-history/token-effect:
   en: 91552b9cbef55638
   zh: 6e835a66d984f62d

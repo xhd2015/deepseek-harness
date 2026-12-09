@@ -67,6 +67,8 @@ async function standInAgent(ctx: Context, id: SessionId, cwd: string): Promise<O
     wake: () => {},
     steer: () => {},
     inject: () => {},
+    pause: () => false,
+    resumePaused: () => false,
     cancel: () => {},
     whenIdle: () => Promise.resolve(),
     runMaintenance: task => task(new AbortController().signal),

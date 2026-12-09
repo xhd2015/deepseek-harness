@@ -55,6 +55,7 @@ const POLICY_CONFIG_KEYS = [
   'summarizationProvider',
   'summarizationModel',
   'maxTokens',
+  'compactionRetries',
   'minSummaryTokens',
   'maxSummaryOmissions',
   'summaryToolResultLimits',
@@ -151,6 +152,7 @@ export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfi
     summarizationProvider: config.summarizationProvider ?? '',
     summarizationModel: config.summarizationModel ?? '',
     maxTokens,
+    compactionRetries: config.compactionRetries ?? 1,
     minSummaryTokens: resolveMinSummaryTokens('BasicCompactionConfig', config.minSummaryTokens, maxTokens),
     maxSummaryOmissions: config.maxSummaryOmissions ?? 3,
     summaryToolResultLimits,
@@ -190,6 +192,7 @@ export function resolveTargetPolicy(
     summarizationProvider: override?.summarizationProvider ?? config.summarizationProvider,
     summarizationModel: override?.summarizationModel ?? config.summarizationModel,
     maxTokens: override?.maxTokens ?? config.maxTokens,
+    compactionRetries: override?.compactionRetries ?? config.compactionRetries,
     minSummaryTokens: override?.minSummaryTokens ?? config.minSummaryTokens,
     maxSummaryOmissions: override?.maxSummaryOmissions ?? config.maxSummaryOmissions,
     summaryToolResultLimits: mergeToolResultLimits(config.summaryToolResultLimits, override?.summaryToolResultLimits),
@@ -201,10 +204,11 @@ export function resolveTargetPolicy(
 /**
  * Scale one routed policy into concrete token budgets for its model capacity.
  *
- * Pressure is capped by both the window fraction and the capacity remaining
- * after the routed output reservation plus compaction headroom. With
- * `retainTail` retention scales the message budget before headroom is deducted;
- * without it the recent-dialogue cap scales with the full window.
+ * Pressure is capped by the window fraction, the message-budget fraction, and
+ * the capacity remaining after the routed output reservation plus headroom.
+ * Headroom only tightens those fractions: it is capped at the slack the ratio
+ * leaves, so `thresholdRatio` always bounds where pressure starts. Retention
+ * scales the message budget before headroom is deducted.
  *
  * @param policy - merged policy for the exact routed target.
  * @param contextWindow - positive adapter-owned capacity for that target.
@@ -239,16 +243,14 @@ export function resolveCompactSpec(
       + "the adapter model's contextWindow above the effective request maxTokens",
     )
   }
-  const pressureBudgetTokens = messageBudgetTokens - policy.headroomTokens
-  if (pressureBudgetTokens <= 0) {
-    throw new TargetPressureConfigError(
-      targetKey,
-      `compaction-basic: ${targetKey} reserves ${reservedCompletionTokens} completion tokens `
-      + `and ${policy.headroomTokens} headroom tokens of its ${contextWindow}-token context `
-      + 'window, leaving no pressure budget; reduce the effective request maxTokens or '
-      + 'compaction headroomTokens, or configure a larger adapter model contextWindow',
-    )
-  }
+  // Derived by subtraction from the integer ceiling so the slack below the
+  // ratio is exact; `1 - thresholdRatio` loses a token to binary rounding.
+  const ratioSlackTokens = messageBudgetTokens - Math.floor(messageBudgetTokens * policy.thresholdRatio)
+  // Headroom may only tighten inside the slack the ratio leaves; a larger value
+  // cannot move the trigger below `thresholdRatio` because that would leave the
+  // retained tail and the next step no room after compaction.
+  const headroomTokens = Math.min(policy.headroomTokens, ratioSlackTokens)
+  const pressureBudgetTokens = messageBudgetTokens - headroomTokens
   const thresholdTokens = Math.floor(Math.min(
     contextWindow * policy.thresholdRatio,
     pressureBudgetTokens,
@@ -270,7 +272,8 @@ export function resolveCompactSpec(
     target: { ...policy.target },
     contextWindow,
     retainTail: policy.retainTail,
-    thresholdRatio: policy.thresholdRatio,
+    reservedCompletionTokens,
+    headroomTokens,    thresholdRatio: policy.thresholdRatio,
     thresholdTokens,
     retainTokens,
     quoteTokens: resolveQuoteTokens(policy, contextWindow),
@@ -279,6 +282,7 @@ export function resolveCompactSpec(
     summarizationProvider: policy.summarizationProvider,
     summarizationModel: policy.summarizationModel,
     maxTokens: policy.maxTokens,
+    compactionRetries: policy.compactionRetries,
     minSummaryTokens: policy.minSummaryTokens,
     maxSummaryOmissions: policy.maxSummaryOmissions,
     summaryToolResultLimits: policy.summaryToolResultLimits,
@@ -384,6 +388,7 @@ function validatePolicy(
   const quoteBeforeSummary = config.quoteBeforeSummary
   const includeFailedToolCalls = config.includeFailedToolCalls
   const maxTokens = config.maxTokens
+  const compactionRetries = config.compactionRetries
   const minSummaryTokens = config.minSummaryTokens
   const maxSummaryOmissions = config.maxSummaryOmissions
   const summaryToolResultLimits = config.summaryToolResultLimits
@@ -402,6 +407,7 @@ function validatePolicy(
   if (quoteBeforeSummary !== undefined) assertBoolean(`${name}.quoteBeforeSummary`, quoteBeforeSummary)
   if (includeFailedToolCalls !== undefined) assertBoolean(`${name}.includeFailedToolCalls`, includeFailedToolCalls)
   if (maxTokens !== undefined) assertPositiveInteger(`${name}.maxTokens`, maxTokens)
+  if (compactionRetries !== undefined) assertNonNegativeInteger(`${name}.compactionRetries`, compactionRetries)
   if (minSummaryTokens !== undefined) assertPositiveInteger(`${name}.minSummaryTokens`, minSummaryTokens)
   if (maxSummaryOmissions !== undefined) {
     assertNonNegativeInteger(`${name}.maxSummaryOmissions`, maxSummaryOmissions)
