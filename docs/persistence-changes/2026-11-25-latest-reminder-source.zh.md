@@ -27,20 +27,20 @@ id: 2026-11-25-latest-reminder-source
 baseline: false
 changes:
   - root: "event:agent/inbox/spliced"
-    previous: "2026-11-24-session-auto-resume-source"
-    after: "bbaf3b547acc57b787877577452902595597d28b2ca824c5efdbe2a3378143ce"
+    previous: "2026-11-18-thinking-cap-auto-continue"
+    after: "c813559bf6431897f0a0b1f12237e726d3af0ba118d6b274d712f7881077fe31"
     decision: same-version
   - root: "event:developer/message"
-    previous: "2026-11-24-session-auto-resume-source"
-    after: "25e87e1ff1fa7068e6cee2eeb4ad2ed7b11d3b3b6dd37995642069e7118c5905"
+    previous: "2026-11-18-thinking-cap-auto-continue"
+    after: "b8c868f84577aa454010ffaa944cc716843697ee00745a4541ff1f45bdef7687"
     decision: same-version
   - root: "event:session/title-llm-request"
-    previous: "2026-11-24-session-auto-resume-source"
-    after: "72bf31bd7313c210b3a33cfcb67eaebc912d6657c828adf841a8e3d5bdb3f825"
+    previous: "2026-11-18-thinking-cap-auto-continue"
+    after: "b057a94628bd6b80215b3b1534afe96a079e11ff898d18247f684639b78705f1"
     decision: same-version
   - root: "event:user/message"
-    previous: "2026-11-24-session-auto-resume-source"
-    after: "a0a395e3c04af9f7587cfeb37edfaa8a3ec83fd8d61b16b23adaf066557d9409"
+    previous: "2026-11-18-thinking-cap-auto-continue"
+    after: "aa6e66d691ed25acf72a42667d1806cc9b65985452edd6218bc807455c9a9c1c"
     decision: same-version
 ```
 
