@@ -1,7 +1,7 @@
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { describe, expect, expectTypeOf, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { Session, type SessionId } from '@deepseek-ai/dsh-session'
+import { type SessionId } from '@deepseek-ai/dsh-session'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import TerminalSessionService, { TerminalBackendCleanupError, TerminalError, type TerminalSessionId } from '@deepseek-ai/dsh-terminal'
@@ -16,16 +16,16 @@ import type {
   TerminalSessionStatus,
   TerminalSignal,
 } from '@deepseek-ai/dsh-terminal'
-import { unsupportedModel, unsupportedInbox } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { MemorySessionDataService, createUnpublishedSession, unsupportedModel, unsupportedInbox } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { brandString } from '@deepseek-ai/dsh-brand'
 
 const agentScopeDisposers = new WeakMap<Agent, () => Promise<void>>()
 const ptyServiceDisposers = new WeakMap<Context, () => Promise<void>>()
 
-function stubAgent(ctx: Context, rawId: string): Agent {
+async function stubAgent(ctx: Context, rawId: string): Promise<Agent> {
   const id = brandString<SessionId>(rawId)
   const scopeFiber = ctx.plugin(() => {})
-  const session = Session.create(id)
+  const session = await createUnpublishedSession(ctx, { id })
   const agent: Agent = {
     id,
     options: {},
@@ -41,6 +41,7 @@ function stubAgent(ctx: Context, rawId: string): Agent {
     cancel() {},
     runMaintenance: task => task(new AbortController().signal),
     whenIdle: () => Promise.resolve(),
+    pause: () => false, resumePaused: () => false,
   }
   agentScopeDisposers.set(agent, async () => { await scopeFiber.dispose() })
   return agent
@@ -55,6 +56,7 @@ async function disposeAgentScope(agent: Agent): Promise<void> {
 class StubSession implements TerminalBackendSession {
   readonly motd = 'stub ready'
   readonly pid = 123
+  control?: 'agent' | 'user'
   closed: string[] = []
   statusValue: TerminalSessionStatus = { kind: 'running' }
   operation: TerminalSendOperation | undefined
@@ -124,6 +126,7 @@ function backend(type = 'stub') {
 
 async function harness() {
   const ctx = new Context()
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(AgentRegistry)
   const fiber = await ctx.plugin(TerminalSessionService)
@@ -163,8 +166,8 @@ describe('TerminalSessionService ownership and lifecycle', () => {
     const ctx = await harness()
     const b = backend()
     ctx.terminals.registerBackend(b.provider)
-    const owner = stubAgent(ctx, 'owner')
-    const foreign = stubAgent(ctx, 'foreign')
+    const owner = await stubAgent(ctx, 'owner')
+    const foreign = await stubAgent(ctx, 'foreign')
     await ctx.agents.register(owner)
     await ctx.agents.register(foreign)
 
@@ -180,7 +183,7 @@ describe('TerminalSessionService ownership and lifecycle', () => {
 
   it('rejects unknown backends, non-live owners, duplicate names, and active sends', async () => {
     const ctx = await harness()
-    const owner = stubAgent(ctx, 'owner')
+    const owner = await stubAgent(ctx, 'owner')
     await expect(ctx.terminals.spawn(owner, { type: 'missing' })).rejects.toMatchObject({ code: 'OWNER_NOT_LIVE' })
     await ctx.agents.register(owner)
     await expect(ctx.terminals.spawn(owner, { type: 'missing' })).rejects.toMatchObject({ code: 'NO_BACKEND' })
@@ -224,7 +227,7 @@ describe('TerminalSessionService ownership and lifecycle', () => {
     const gate = Promise.withResolvers<TerminalBackendSession>()
     const session = new StubSession()
     ctx.terminals.registerBackend({ type: 'slow', spawn: () => gate.promise })
-    const owner = stubAgent(ctx, 'owner')
+    const owner = await stubAgent(ctx, 'owner')
     await ctx.agents.register(owner)
     const pending = ctx.terminals.spawn(owner, { type: 'slow', name: 'main' })
     await expect(ctx.terminals.spawn(owner, { type: 'slow', name: 'main' })).rejects.toMatchObject({ code: 'DUPLICATE_NAME' })
@@ -240,7 +243,7 @@ describe('TerminalSessionService ownership and lifecycle', () => {
     const gate = Promise.withResolvers<TerminalBackendSession>()
     const session = new StubSession()
     ctx.terminals.registerBackend({ type: 'slow', spawn: () => gate.promise })
-    const owner = stubAgent(ctx, 'owner')
+    const owner = await stubAgent(ctx, 'owner')
     await ctx.agents.register(owner)
     const controller = new AbortController()
     const reason = new Error('cancelled by caller')
@@ -260,7 +263,7 @@ describe('TerminalSessionService ownership and lifecycle', () => {
     const session = new StubSession()
     session.rejectClose = true
     ctx.terminals.registerBackend({ type: 'slow', spawn: () => gate.promise })
-    const owner = stubAgent(ctx, 'owner')
+    const owner = await stubAgent(ctx, 'owner')
     await ctx.agents.register(owner)
     const controller = new AbortController()
     const reason = new Error('cancelled by caller')
@@ -289,7 +292,7 @@ describe('TerminalSessionService ownership and lifecycle', () => {
         signal.addEventListener('abort', () => { reject(backendFailure) }, { once: true })
       }),
     })
-    const owner = stubAgent(ctx, 'owner')
+    const owner = await stubAgent(ctx, 'owner')
     await ctx.agents.register(owner)
     const controller = new AbortController()
     const reason = new Error('cancelled by caller')
@@ -305,7 +308,7 @@ describe('TerminalSessionService ownership and lifecycle', () => {
     const ctx = await harness()
     const failure = new TerminalBackendCleanupError(new Error('startup failed'), new Error('backend cleanup failed'))
     ctx.terminals.registerBackend({ type: 'cleanup-failing', spawn: () => Promise.reject(failure) })
-    const owner = stubAgent(ctx, 'owner')
+    const owner = await stubAgent(ctx, 'owner')
     await ctx.agents.register(owner)
 
     await expect(ctx.terminals.spawn(owner, { type: 'cleanup-failing' })).rejects.toBe(failure)
@@ -327,7 +330,7 @@ describe('TerminalSessionService ownership and lifecycle', () => {
         }, { once: true })
       }),
     })
-    const owner = stubAgent(ctx, 'owner')
+    const owner = await stubAgent(ctx, 'owner')
     await ctx.agents.register(owner)
     const controller = new AbortController()
     const reason = new Error('cancelled by caller')
@@ -364,7 +367,7 @@ describe('TerminalSessionService ownership and lifecycle', () => {
         return gate.promise
       },
     })
-    const owner = stubAgent(ctx, 'owner')
+    const owner = await stubAgent(ctx, 'owner')
     await ctx.agents.register(owner)
 
     const pending = ctx.terminals.spawn(owner, { type: 'slow' })
@@ -396,7 +399,7 @@ describe('TerminalSessionService ownership and lifecycle', () => {
     const session = new StubSession()
     session.rejectClose = true
     ctx.terminals.registerBackend({ type: 'slow', spawn: () => gate.promise })
-    const owner = stubAgent(ctx, 'owner')
+    const owner = await stubAgent(ctx, 'owner')
     await ctx.agents.register(owner)
 
     const pending = ctx.terminals.spawn(owner, { type: 'slow' })
@@ -429,7 +432,7 @@ describe('TerminalSessionService ownership and lifecycle', () => {
         }, { once: true })
       }),
     })
-    const owner = stubAgent(ctx, 'owner')
+    const owner = await stubAgent(ctx, 'owner')
     await ctx.agents.register(owner)
 
     const pending = ctx.terminals.spawn(owner, { type: 'cleanup-failing' })
@@ -465,7 +468,7 @@ describe('TerminalSessionService ownership and lifecycle', () => {
       type: 'slow',
       spawn: () => ++count === 1 ? firstGate.promise : secondGate.promise,
     })
-    const owner = stubAgent(ctx, 'owner')
+    const owner = await stubAgent(ctx, 'owner')
     await ctx.agents.register(owner)
     const first = ctx.terminals.spawn(owner, { type: 'slow', name: 'one' })
     const second = ctx.terminals.spawn(owner, { type: 'slow', name: 'two' })
@@ -485,7 +488,7 @@ describe('TerminalSessionService ownership and lifecycle', () => {
 
   it('omits optional pid metadata when a backend has no process id', async () => {
     const ctx = await harness()
-    const owner = stubAgent(ctx, 'owner')
+    const owner = await stubAgent(ctx, 'owner')
     await ctx.agents.register(owner)
     const session = new StubSession()
     Object.defineProperty(session, 'pid', { value: undefined })
@@ -493,9 +496,25 @@ describe('TerminalSessionService ownership and lifecycle', () => {
     expect(await ctx.terminals.spawn(owner, { type: 'virtual' })).not.toHaveProperty('pid')
   })
 
+  it('reports who controls a session at each snapshot when its backend does, and omits it otherwise', async () => {
+    const ctx = await harness()
+    const owner = await stubAgent(ctx, 'owner')
+    await ctx.agents.register(owner)
+    const shared = new StubSession()
+    shared.control = 'agent'
+    ctx.terminals.registerBackend({ type: 'shared', spawn: () => Promise.resolve(shared) })
+    ctx.terminals.registerBackend({ type: 'private', spawn: () => Promise.resolve(new StubSession()) })
+    expect(await ctx.terminals.spawn(owner, { type: 'shared' })).toMatchObject({ control: 'agent' })
+    expect(await ctx.terminals.spawn(owner, { type: 'private' })).not.toHaveProperty('control')
+    shared.control = 'user'
+    const [first, second] = ctx.terminals.list(owner)
+    expect(first).toMatchObject({ type: 'shared', control: 'user' })
+    expect(second).not.toHaveProperty('control')
+  })
+
   it('reports rollback and close failures without publishing false success', async () => {
     const ctx = await harness()
-    const owner = stubAgent(ctx, 'owner')
+    const owner = await stubAgent(ctx, 'owner')
     await ctx.agents.register(owner)
     const failedSpawn = new StubSession()
     failedSpawn.rejectClose = true
@@ -521,7 +540,7 @@ describe('TerminalSessionService ownership and lifecycle', () => {
     await expect(ctx.terminals.spawn(owner, { type: 'bad-spawn' })).rejects.toThrow('spawn and rollback both failed')
     await expect(ownerDisposal).rejects.toThrow('failed to clean up PTY lifecycle')
 
-    const nextOwner = stubAgent(ctx, 'next')
+    const nextOwner = await stubAgent(ctx, 'next')
     await ctx.agents.register(nextOwner)
     const b = backend('bad-close')
     ctx.terminals.registerBackend(b.provider)
@@ -533,7 +552,7 @@ describe('TerminalSessionService ownership and lifecycle', () => {
 
   it('joins an already-running close and refuses new sends while closing', async () => {
     const ctx = await harness()
-    const owner = stubAgent(ctx, 'owner')
+    const owner = await stubAgent(ctx, 'owner')
     await ctx.agents.register(owner)
     const b = backend()
     ctx.terminals.registerBackend(b.provider)
@@ -554,7 +573,7 @@ describe('TerminalSessionService ownership and lifecycle', () => {
     const ctx = await harness()
     const b = backend()
     const disposeBackend = ctx.terminals.registerBackend(b.provider)
-    const owner = stubAgent(ctx, 'owner')
+    const owner = await stubAgent(ctx, 'owner')
     await ctx.agents.register(owner)
     const created = await ctx.terminals.spawn(owner, { type: 'stub' })
     disposeBackend()
@@ -570,8 +589,8 @@ describe('TerminalSessionService ownership and lifecycle', () => {
     const ctx = await harness()
     const b = backend()
     ctx.terminals.registerBackend(b.provider)
-    const first = stubAgent(ctx, 'first')
-    const second = stubAgent(ctx, 'second')
+    const first = await stubAgent(ctx, 'first')
+    const second = await stubAgent(ctx, 'second')
     await ctx.agents.register(first)
     await ctx.agents.register(second)
     const a = await ctx.terminals.spawn(first, { type: 'stub' })
@@ -590,7 +609,7 @@ describe('TerminalSessionService ownership and lifecycle', () => {
     const service = ctx.terminals
     const b = backend()
     ctx.terminals.registerBackend(b.provider)
-    const owner = stubAgent(ctx, 'owner')
+    const owner = await stubAgent(ctx, 'owner')
     await ctx.agents.register(owner)
     await ctx.terminals.spawn(owner, { type: 'stub' })
     b.sessions[0]!.rejectClose = true
@@ -616,7 +635,7 @@ describe('TerminalSessionService ownership and lifecycle', () => {
     const service = ctx.terminals
     const b = backend()
     service.registerBackend(b.provider)
-    const owner = stubAgent(ctx, 'owner')
+    const owner = await stubAgent(ctx, 'owner')
     await ctx.agents.register(owner)
     await service.spawn(owner, { type: 'stub' })
     b.sessions[0]!.rejectClose = true

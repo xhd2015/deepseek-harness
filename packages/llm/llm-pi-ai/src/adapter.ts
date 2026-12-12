@@ -34,18 +34,24 @@ import type {
   Models,
   ModelThinkingLevel,
   MutableModels,
+  ProviderResponse,
   SimpleStreamOptions,
   ThinkingLevel,
 } from '@earendil-works/pi-ai'
+import { estimateTextAndImageContentTokens } from '@earendil-works/pi-ai/utils/estimate'
 import {
   attributionHeaders,
   contentHasImage,
   LlmAdapter,
   LlmError,
+  offloadedImageText,
+  requestImageHandleText,
+  textOnlyImageText,
 } from '@deepseek-ai/dsh-llm'
 import type {
   GenerateOptions,
   ImageAttachmentAccess,
+  LlmImageRequestPricing,
   LlmModelInfo,
   LlmProviderInfo,
   LlmResolvedModelInfo,
@@ -60,6 +66,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import { idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'
 import type { ResolvedPiAiProviderProfile } from './config.ts'
 import { requestImageTarget, toPiContext } from './context.ts'
+import { resolveImageRequestBudget } from './image-policy.ts'
 import { conversationUpdates, createModels, getSupportedThinkingLevels } from './models.ts'
 import { toStreamChunks } from './stream.ts'
 import { bindThinkingToPrefix } from './prefix-binding.ts'
@@ -129,6 +136,17 @@ export interface PiAiAdapterOptions {
    */
   onReplayDegrade?: (detail: { provider: string; model: string; reason: string }) => void
   /**
+   * Wait for live listings to finish their first probe before an operation
+   * reads a configuration snapshot: discovery, resolution, and `prepareCall`.
+   * The snapshot taken afterwards stays frozen for that call.
+   */
+  awaitLiveCatalog?: () => Promise<void>
+  /**
+   * Re-probe live listings immediately. Used by {@link PiAiAdapter.refreshListing}
+   * so a selector can force a gateway round-trip.
+   */
+  refreshLiveCatalog?: () => Promise<void>
+  /**
    * Observe one request that sent replayed assistant messages without their
    * signed Anthropic thinking because the request prefix changed or was never
    * recorded. Stale messages stay omitted, so later requests of the
@@ -175,17 +193,29 @@ function profileOptions(
  * belongs: describing what a model can do must not fail because a deployment
  * asked it for something it cannot.
  * @param model - the resolved model descriptor.
- * @param effort - the profile's configured level, if any.
+ * @param effort - the profile's configured level.
  * @returns the level when this model supports it, otherwise undefined.
  */
 function describableReasoningLevel(
   model: Model<Api>,
-  effort: ReasoningEffortIdType | ModelThinkingLevel | undefined,
+  effort: ReasoningEffortIdType | ModelThinkingLevel,
 ): ModelThinkingLevel | undefined {
-  if (effort === undefined) return undefined
   return getSupportedThinkingLevels(model).some(level => level === effort)
     ? effort as ModelThinkingLevel
     : undefined
+}
+
+/**
+ * The level a request that names no effort runs at, when the profile
+ * configures none. pi-ai has no level for "the provider's own default": it
+ * treats a request without an effort as `off`, and each protocol decides what
+ * that sends, as the profile's `reasoningEfforts` field documents. A model
+ * without `off` has no such level to report and so has no default.
+ * @param model - the resolved model descriptor.
+ * @returns `off` when this model supports it, otherwise undefined.
+ */
+function impliedReasoningLevel(model: Model<Api>): ModelThinkingLevel | undefined {
+  return getSupportedThinkingLevels(model).find(level => level === 'off')
 }
 
 /** Validate an explicit Harness/profile effort without invoking pi-ai's clamp. */
@@ -215,7 +245,7 @@ function resolveReasoningLevel(
  * capability is unavailable, which leaves the surface offering only the
  * provider's default.
  * @param model - the resolved model descriptor.
- * @param defaultLevel - the profile's configured effort, already validated.
+ * @param defaultLevel - the profile's configured effort, or the level a request that names none runs at.
  * @returns the `reasoning` field, or an empty object when none can be offered.
  */
 function reasoningInfo(
@@ -245,6 +275,12 @@ function requestHeaderDiagnostic(error: unknown): string {
     : 'the contributing plugin threw a non-Error value; throw an Error with a safe diagnostic'
 }
 
+/** Identifies this harness on inference requests so a proxy can route without provider-specific names. */
+const AGENT_RUNNER_HEADER = 'x-agent-runner'
+/** Durable Session id for proxies that map it onto an upstream conversation header. */
+const DSH_SESSION_HEADER = 'x-dsh-session-id'
+const AGENT_RUNNER = 'dsh'
+
 /** Prepare request-owned headers without allowing contributors to replace attribution. */
 function requestHeaders(
   configured: Readonly<Record<string, string>> | undefined,
@@ -256,6 +292,10 @@ function requestHeaders(
     const initial = new Headers()
     // Profile aliases overwrite case-insensitively; the Headers constructor appends them.
     for (const [name, value] of Object.entries(configured ?? {})) initial.set(name, value)
+    if (!initial.has(AGENT_RUNNER_HEADER)) initial.set(AGENT_RUNNER_HEADER, AGENT_RUNNER)
+    if (options.sessionId !== undefined && !initial.has(DSH_SESSION_HEADER)) {
+      initial.set(DSH_SESSION_HEADER, String(options.sessionId))
+    }
     const request: PiAiRequestHeaderContext = Object.freeze({
       provider: options.provider,
       model: options.model,
@@ -286,11 +326,34 @@ export class PiAiAdapter extends LlmAdapter {
     super()
   }
 
+  override imageRequestPricing(provider: string, model: string): LlmImageRequestPricing | undefined {
+    const snapshot = this.current()
+    const selected = snapshot.models.getModel(provider, model)
+    if (selected === undefined) return undefined
+    if (!selected.input.includes('image')) {
+      return { priceImages: images => images.map(({ attachment }) => ({ visualTokens: 0, text: textOnlyImageText(attachment) })) }
+    }
+    const budget = resolveImageRequestBudget(selected, this.profileOf(snapshot, provider))
+    // pi-ai counts image occurrences independently of their encoded bytes.
+    const visualTokens = estimateTextAndImageContentTokens([{ type: 'image', mimeType: 'image/png', data: '' }])
+    return {
+      priceImages: (images) => {
+        const attachments = this.config.resolveAttachments?.()
+        return images.map(({ attachment, offloaded }) => {
+          const access = attachments === undefined ? undefined : this.config.resolveImageAccess?.(attachments, attachment)
+          if (offloaded) return { visualTokens: 0, text: offloadedImageText(attachment, access) }
+          const target = requestImageTarget(attachment, budget)
+          return { visualTokens, text: requestImageHandleText(attachment, target, access) }
+        })
+      },
+    }
+  }
+
   override imageRequestTarget(provider: string, model: string, image: ImageAttachmentRef) {
     const snapshot = this.current()
-    this.modelOf(snapshot, provider, model)
+    const selected = this.modelOf(snapshot, provider, model)
     const profile = this.profileOf(snapshot, provider)
-    return requestImageTarget(image, { maxPixels: profile.requestImagePixelBudget, maxBytes: profile.requestImageMaxBytes })
+    return requestImageTarget(image, resolveImageRequestBudget(selected, profile))
   }
 
   /**
@@ -343,8 +406,22 @@ export class PiAiAdapter extends LlmAdapter {
     return this.current().profiles.get(provider)?.retryPolicy
   }
 
+  /**
+   * Served models first, then the ones this route's configuration refuses.
+   * A refused entry has no materialized model, so the id the document names is
+   * its label, and it holds no position in the adapter's own catalog order.
+   */
+  /**
+   * Re-probe every live listing this adapter owns.
+   * @returns after those probes settle.
+   */
+  override refreshListing(): Promise<void> {
+    return this.config.refreshLiveCatalog?.() ?? Promise.resolve()
+  }
+
   override listModels(provider: string): Promise<readonly LlmModelInfo[]> {
     return Promise.resolve().then(async () => {
+      await this.config.awaitLiveCatalog?.()
       const snapshot = this.current()
       const profile = this.profileOf(snapshot, provider)
       try { await this.config.resolveApiKey(provider, profile) }
@@ -353,12 +430,15 @@ export class PiAiAdapter extends LlmAdapter {
         if (error instanceof LlmError && error.code === 'MISSING_CREDENTIAL') return []
         throw error
       }
-      return snapshot.models.getModels(provider).map(model => ({
+      const served: LlmModelInfo[] = snapshot.models.getModels(provider).map(model => ({
         provider,
         id: model.id,
         name: model.name,
         inputModalities: [...model.input],
       }))
+      const refused: LlmModelInfo[] = [...profile.modelErrors]
+        .map(([id, reason]) => ({ provider, id, name: id, unavailable: reason }))
+      return [...served, ...refused]
     })
   }
 
@@ -367,7 +447,8 @@ export class PiAiAdapter extends LlmAdapter {
     model: string,
     _signal?: AbortSignal,
   ): Promise<LlmResolvedModelInfo> {
-    return Promise.resolve().then(() => {
+    return Promise.resolve().then(async () => {
+      await this.config.awaitLiveCatalog?.()
       const snapshot = this.current()
       return this.modelInfo(snapshot, provider, model)
     })
@@ -376,7 +457,11 @@ export class PiAiAdapter extends LlmAdapter {
   private modelInfo(snapshot: PiAiSnapshot, provider: string, model: string): LlmResolvedModelInfo {
     const profile = this.profileOf(snapshot, provider)
     const resolvedModel = this.modelOf(snapshot, provider, model)
-    const defaultLevel = describableReasoningLevel(resolvedModel, profile.reasoning)
+    // A configured level this model cannot take describes as no default, so
+    // the request path still refuses it instead of running at `off`.
+    const defaultLevel = profile.reasoning === undefined
+      ? impliedReasoningLevel(resolvedModel)
+      : describableReasoningLevel(resolvedModel, profile.reasoning)
     // Only a cap the deployment configured is a request default; the
     // catalog's `maxTokens` sizes the model and stops there.
     const configuredMaxTokens = profile.configuredMaxTokens.get(model)
@@ -393,14 +478,20 @@ export class PiAiAdapter extends LlmAdapter {
   }
 
   override prepareCall(provider: string, model: string, _signal?: AbortSignal): Promise<PreparedAdapterCall> {
-    const snapshot = this.current()
-    return Promise.resolve({
-      model: this.modelInfo(snapshot, provider, model),
-      stream: options => this.streamWithSnapshot(options, snapshot),
+    return Promise.resolve().then(async () => {
+      await this.config.awaitLiveCatalog?.()
+      const snapshot = this.current()
+      return {
+        model: this.modelInfo(snapshot, provider, model),
+        stream: (options: GenerateOptions) => this.streamWithSnapshot(options, snapshot),
+      }
     })
   }
 
   stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    // The snapshot is read before the generator's first await, so a request
+    // finishes under the configuration it started with. Waiting for live
+    // listings belongs to `prepareCall`, the path a model call takes.
     return this.streamWithSnapshot(options, this.current())
   }
 
@@ -462,25 +553,27 @@ export class PiAiAdapter extends LlmAdapter {
           maxRequestImageBytes: profile.maxRequestImageBytes,
           maxRequestImages: profile.maxRequestImages,
           imageOffloadCountQuantum: profile.imageOffloadCountQuantum,
-          requestImagePolicy: {
-            maxPixels: profile.requestImagePixelBudget,
-            maxBytes: profile.requestImageMaxBytes,
-          },
+          requestImagePolicy: resolveImageRequestBudget(model, profile),
         }, onReplayDegrade, updates.systemPromptUpdate === 'in-history', prefixDigests)
       const manualThinking = model.reasoning && reasoning !== undefined && reasoning !== 'off'
         && (model as Model<'anthropic-messages'>).compat?.forceAdaptiveThinking !== true
       const { context, digest } = bindThinkingToPrefix(converted, model.api, prefixDigests, manualThinking, (count) => {
         this.config.onThinkingOmitted?.({ provider: options.provider, model: options.model, count })
       })
+      // The last response decides: pi-ai reports each one, and a call it
+      // resends ends on the response to the request it sent last.
+      let lastResponse: ProviderResponse | undefined
       const events = snapshot.models.streamSimple(model, context, {
         ...profileOptions(profile, reasoning, apiKey),
+        onResponse: (response) => { lastResponse = response },
         ...options.temperature === undefined ? {} : { temperature: options.temperature },
         ...options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens },
         ...options.sessionId === undefined ? {} : { sessionId: String(options.sessionId) },
         signal: watchdog.signal,
         headers: requestHeaders(profile.headers, options, model.baseUrl, this.config.prepareHeaders),
       })
-      const iterator = toStreamChunks(events, model.contextWindow, options.signal, model.id, digest)[Symbol.asyncIterator]()
+      const chunks = toStreamChunks(events, model.contextWindow, options.signal, model.id, digest, () => lastResponse)
+      const iterator = chunks[Symbol.asyncIterator]()
       let exhausted = false
       try {
         while (true) {

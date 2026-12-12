@@ -1,5 +1,6 @@
 /** Host catalog, durable projection caches, and explicitly retained Client instances. */
 
+import type { EncodedImageAttachment } from '@deepseek-ai/dsh-attachment'
 import type { SubagentAddress } from '@deepseek-ai/dsh-subagent/client'
 import { SessionSeq, type SessionId, type SessionSeqCursor } from '@deepseek-ai/dsh-session/types'
 import type { SessionProjectionMap, SessionProjectionViewValues } from '@deepseek-ai/dsh-session-projection/types'
@@ -428,6 +429,7 @@ export class SessionManager {
           for (const s of this.summaries) {
             const session = this.sessions.get(s.sessionId)
             if (session === undefined) continue
+            session.handleRemoved(false)
             session.handleBlank(this.effectiveBlank(s))
             session.handleRunning(s.running)
           }
@@ -487,6 +489,54 @@ export class SessionManager {
    * @param opts - target workspace or working directory, an optional blank Session to reuse, and an optional Agent preset.
    * @returns the create result, naming the Session the Host created or reused.
   */
+  /**
+   * Create a Session together with its first input.
+   *
+   * The input is written by the Host in the same request as the creation, so a
+   * caller cannot lose the Session id between the two while still needing it.
+   * @param opts - where to create, the draft or prompt, and the prompt's images.
+   * @returns the created Session id and why its input failed, when it did.
+   */
+  async createWithInput(
+    opts: {
+      workspaceId?: WorkspaceId
+      cwd?: string
+      sessionId?: SessionId
+      agentPreset?: string
+      draft?: string
+      draftImages?: readonly EncodedImageAttachment[]
+      prompt?: string
+      images?: readonly EncodedImageAttachment[]
+    },
+  ): Promise<RemoteResult<{ sessionId: SessionId; inputError?: string }>> {
+    const shared = {
+      ...(opts.sessionId === undefined ? {} : { sessionId: opts.sessionId }),
+      ...(opts.agentPreset === undefined ? {} : { agentPreset: opts.agentPreset }),
+      ...(opts.draft === undefined ? {} : { draft: opts.draft }),
+      ...(opts.draftImages === undefined ? {} : { draftImages: opts.draftImages }),
+      ...(opts.prompt === undefined ? {} : { prompt: opts.prompt }),
+      ...(opts.images === undefined ? {} : { images: opts.images }),
+    }
+    const payload = opts.workspaceId !== undefined
+      ? { workspaceId: opts.workspaceId, ...shared }
+      : { ...(opts.cwd === undefined ? {} : { cwd: opts.cwd }), ...shared }
+    const result = await this.remote.session.createWithInput(payload)
+    if (result.ok) {
+      this.recordMutation({ kind: 'placeholder', summary: { agentAvailable: true,
+        sessionId: result.value.sessionId, updatedAt: Date.now(), running: false, blank: true,
+        ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
+      } })
+    }
+    return result
+  }
+
+  /**
+   * Contract session.create; on success merge into summaries immediately (no
+   * wait for the next refresh). A created session is blank by definition
+   * (entity birth precedes the first message).
+   * @param opts - target workspace or working directory, an optional blank Session to reuse, and an optional Agent preset.
+   * @returns the create result, naming the Session the Host created or reused.
+   */
   async create(
     opts: {
       workspaceId?: WorkspaceId
@@ -530,27 +580,31 @@ export class SessionManager {
    * immediately (same synchronous-addressability guarantee as create).
    * Blankness starts provisionally true so the authoritative Host summary can
    * preserve it or lower it after an exact cut before the first `turn/start`;
-   * the fork has no durable source relationship. A child published before Workspace
+   * only a `side` child records its source, as `parentSessionId`. A child published before Workspace
    * attachment fails is also reconciled into the list.
-   * @param opts - source session, optional exact inclusive boundary seq, and permission to start migration.
+   * @param opts - source session, optional exact inclusive boundary seq, permission to start migration, and child origin.
    * @returns the fork result (the child session id).
    */
   async fork(
-    opts: { sessionId: SessionId; atSeq?: SessionSeq; allowMigration?: boolean },
+    opts: { sessionId: SessionId; atSeq?: SessionSeq; cwd?: string; allowMigration?: boolean; origin?: 'side' },
   ): Promise<RemoteResult<{ sessionId: SessionId }>> {
     const source = this.summaries.find(s => s.sessionId === opts.sessionId)
     const result = await this.remote.session.fork({
       sessionId: opts.sessionId,
       ...opts.atSeq === undefined ? {} : { atSeq: opts.atSeq },
+      ...opts.cwd === undefined ? {} : { cwd: opts.cwd },
       ...opts.allowMigration === undefined ? {} : { allowMigration: opts.allowMigration },
+      ...opts.origin === undefined ? {} : { origin: opts.origin },
     })
     const childId = result.ok
       ? result.value.sessionId
       : workspaceAttachSessionId(result.error)
     if (childId !== undefined) {
+      const childCwd = opts.cwd ?? source?.cwd
       this.recordMutation({ kind: 'placeholder', summary: { agentAvailable: true,
         sessionId: childId, updatedAt: Date.now(), running: false, blank: true,
-        ...(source?.cwd !== undefined ? { cwd: source.cwd } : {}),
+        ...(childCwd === undefined ? {} : { cwd: childCwd }),
+        ...(opts.origin === 'side' ? { origin: opts.origin, parentSessionId: opts.sessionId } : {}),
       } })
     }
     return result
@@ -649,7 +703,9 @@ export class SessionManager {
   handleSessionAdded(summary: SessionSummary): void {
     this.mergeSummary(summary)
     if (!this.disposed && summary.running) this.engagedSessions.add(summary.sessionId)
-    this.sessions.get(summary.sessionId)?.handleBlank(this.effectiveBlank(summary))
+    const session = this.sessions.get(summary.sessionId)
+    session?.handleRemoved(false)
+    session?.handleBlank(this.effectiveBlank(summary))
     if (summary.projections !== undefined) this.applyListBlock(summary.sessionId, summary.projections)
   }
 
@@ -688,7 +744,7 @@ export class SessionManager {
       ? { kind: 'status', sessionId, running: false, agentAvailable: false }
       : { kind: 'remove', sessionId })
     if (durableSubagent) this.sessions.get(sessionId)?.handleRunning(false)
-    else this.sessions.get(sessionId)?.handleRemoved()
+    else this.sessions.get(sessionId)?.handleRemoved(true)
     const catalog = this.projectionStores.get(sessionId)?.values().subagentCatalog
     if (!durableSubagent && (catalog === undefined || catalog.length === 0)) {
       this.projectionStores.delete(sessionId)

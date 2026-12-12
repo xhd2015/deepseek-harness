@@ -148,7 +148,11 @@ export interface ConnectionFetchRoute {
   readonly path: string
   /** Methods this route owns. Other methods continue through normal shared-channel dispatch. */
   readonly methods: readonly ConnectionFetchMethod[]
-  /** Buffered requests obey the configured JSON cap; streaming requests arrive with backpressure and no aggregate cap. */
+  /**
+   * Buffered requests obey the configured JSON cap; streaming requests arrive
+   * with backpressure and no aggregate cap. GET and HEAD requests never carry
+   * a request body in either mode.
+   */
   readonly requestBody: ConnectionRequestBodyMode
   /**
    * Handle one request after the physical carrier has applied its trust and
@@ -189,7 +193,7 @@ export interface HostConnectionRpc {
    * @returns asynchronous disposer removing the interceptor.
    */
   intercept(
-    channel: '/api',
+    channel: string,
     matches: ConnectionRpcEndpointMatcher,
     handler: ConnectionRpcHandler,
   ): () => Promise<void>
@@ -197,6 +201,8 @@ export interface HostConnectionRpc {
 
 /** Host `ctx.connection` members consumed by transport-independent adapters. */
 export interface HostConnectionHandle {
+  /** Absolute HTTP prefix of the shared API channel (`/api` or a nested prefix). */
+  readonly apiPath: string
   /** Generic RPC channel registry. */
   readonly rpc: HostConnectionRpc
   /** Exact Fetch routes for streaming or browser-native responses. */
@@ -215,7 +221,7 @@ export interface HostConnectionHandle {
    * @param channel - shared channel mounted by Connection.
    * @returns Fetch handler for trusted, authenticated requests.
    */
-  createSharedFetchHandler(channel: '/api'): ConnectionFetchHandler
+  createSharedFetchHandler(channel: string): ConnectionFetchHandler
 
   /**
    * Apply Host/Origin checks and admit the first live Peer returned by a registered credential verifier.

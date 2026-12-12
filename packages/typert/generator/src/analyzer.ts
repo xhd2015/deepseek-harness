@@ -812,7 +812,10 @@ class FaceAnalyzer {
       if (target.includes('*') || subpath === './package.json'
         || subpath === './typert' || subpath === './client/typert' || subpath === './remote'
         // Data exports carry no TypeScript API; their owning readers validate the resources.
-        || /\.(?:json|ya?ml|svg|png|jpe?g|webp)$/iu.test(target)) continue
+        || /\.(?:json|ya?ml|svg|png|jpe?g|webp)$/iu.test(target)
+        // Served build assets: the shared-mux worker is a self-contained
+        // browser bundle with no typed API in either analyzer face.
+        || subpath === './shared-mux-worker' || subpath === './client/shared-mux-worker') continue
       const sourcePath = sourcePathForExport(registration.root, target)
       const sourceFile = this.sourceFiles.get(realPath(sourcePath))
       if (sourceFile === undefined) {
@@ -2757,7 +2760,11 @@ class FaceAnalyzer {
   }
 
   private resolveSymbol(symbol: ts.Symbol): ts.Symbol {
-    return (symbol.flags & ts.SymbolFlags.Alias) === 0 ? symbol : this.checker.getAliasedSymbol(symbol)
+    // A module augmentation of an interface reached through `export *` merges into a clone of the original symbol;
+    // the module's export table keeps the original, so identity compares merged symbols.
+    return this.checker.getMergedSymbol(
+      (symbol.flags & ts.SymbolFlags.Alias) === 0 ? symbol : this.checker.getAliasedSymbol(symbol),
+    )
   }
 
   private symbolId(symbol: ts.Symbol): SymbolId {

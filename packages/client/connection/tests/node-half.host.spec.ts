@@ -12,6 +12,7 @@ import type { CredentialProvider } from '@deepseek-ai/dsh-credentials'
 import type { IndexInjection, WebServer, WebRoute, WebUpgradeRoute } from '@deepseek-ai/dsh-host-webserver'
 import {
   API_PATH,
+  Config,
   type RpcId,
   apply,
   inject,
@@ -289,7 +290,7 @@ describe('connection node half', () => {
       const connection = ctx.get('connection') as HostConnectionHandle
       const auth = await BrowserAuth.create(ctx[Context.root], ctx.credentials, 30)
       const exchange = fakeResponse()
-      auth.authorizeIndex(fakeRequest({ host: 'localhost' }, auth.authenticatedUrl('http://localhost/')), exchange.response)
+      await auth.authorizeIndex(fakeRequest({ host: 'localhost' }, auth.authenticatedUrl('http://localhost/')), exchange.response)
       const cookie = exchange.state.headers?.['set-cookie']?.split(';', 1)[0]
       if (cookie === undefined) throw new Error('default cookie missing')
       const admitted = connection.admit(fakeRequest({ host: 'localhost', cookie }))
@@ -360,24 +361,23 @@ describe('connection node half', () => {
     }
   })
 
-  it('injects validated browser recovery timing and withdraws it on disposal', async () => {
-    const { ctx, dispose } = await mounted({ recovery: { generationReadyTimeoutMs: 25_000 } })
-    try {
-      const rows: IndexInjection[] = []
-      ctx.emit('webserver/index-inject', rows, PAGE_PEER)
-      expect(rows).toEqual([{
-        kind: 'global', name: '__DSH_CONNECTION_RECOVERY__', value: {
-          backoffBaseMs: 500, backoffFactor: 2, backoffMaxMs: 10_000,
-          generationReadyWarnMs: 3_000, generationReadyTimeoutMs: 25_000,
-        },
-      }])
-      await dispose()
-      const after: IndexInjection[] = []
-      ctx.emit('webserver/index-inject', after, PAGE_PEER)
-      expect(after).toEqual([])
-    } finally {
-      await dispose()
-    }
+  it('declares browser recovery timing as a synced field and injects the page boot rows', async () => {
+    expect(Config({ recovery: { generationReadyTimeoutMs: 25_000 } }).recovery?.get()).toEqual({
+      backoffBaseMs: 500, backoffFactor: 2, backoffMaxMs: 10_000,
+      generationReadyWarnMs: 3_000, generationReadyTimeoutMs: 25_000, followBrowserNetwork: true,
+    })
+    const { ctx, dispose } = await mounted(Config({ recovery: { generationReadyTimeoutMs: 25_000 } }))
+    const rows: IndexInjection[] = []
+    ctx.emit('webserver/index-inject', rows, PAGE_PEER)
+    expect(rows).toEqual([
+      { kind: 'global', name: '__DSH_SETTINGS_TRUST__', value: { trustedHosts: [] } },
+      // The page addresses the default prefix unless a deployment nests it.
+      { kind: 'global', name: '__DSH_API_PREFIX__', value: '/api' },
+    ])
+    await dispose()
+    const after: IndexInjection[] = []
+    ctx.emit('webserver/index-inject', after, PAGE_PEER)
+    expect(after).toEqual([])
   })
 
   it.each([
@@ -385,7 +385,7 @@ describe('connection node half', () => {
     { recovery: { backoffFactor: NaN }, error: /backoffFactor.*finite/ },
   ])('rejects invalid recovery timing before acquiring Host resources: $recovery', ({ recovery, error }) => {
     const ctx = new Context()
-    expect(() => { apply(ctx, { recovery }) }).toThrow(error)
+    expect(() => { apply(ctx, Config({ recovery })) }).toThrow(error)
     expect(ctx.get('connection')).toBeUndefined()
   })
 
@@ -457,7 +457,7 @@ describe('connection node half', () => {
   it('requires the same browser session for every method on every trusted authority', async () => {
     const { ctx, routes, dispose } = await mounted({ trustedHosts: ['harness.example'] })
     const methods = [
-      'session/openWorkspacePath',
+      'desktopFiles/open',
       'llm/discoverModels', 'skills/list', 'agentPresets/list',
     ]
     for (const method of methods) {
@@ -596,7 +596,7 @@ describe('connection node half', () => {
       async () => ({ ok: true, value: null }),
     )).toThrow('already has an interceptor')
     expect(() => connection.rpc.intercept(
-      '/rpc' as '/api',
+      '/rpc',
       () => true,
       async () => ({ ok: true, value: null }),
     )).toThrow('invalid shared RPC channel')
@@ -817,13 +817,15 @@ describe('operator-scoped connect', () => {
     } finally { await host.dispose() }
   })
 
-  it('keeps all browser cookies on the shared operator and creates independent API operators', async () => {
+  it('reuses the Peer for one browser login and gives each new browser login and API connection its own Peer', async () => {
     const host = await mounted()
     try {
       const cookie = await browserCookie(host.ctx, 'localhost')
       const browserPeer = admitted(host.connection, cookie)
       expect(browserPeer).not.toBe(host.connection.browserPeer)
-      expect(admitted(host.connection, await browserCookie(host.ctx, 'localhost'))).toBe(browserPeer)
+      const otherCookie = await browserCookie(host.ctx, 'localhost')
+      expect(admitted(host.connection, otherCookie)).not.toBe(browserPeer)
+      expect(admitted(host.connection, cookie)).toBe(browserPeer)
       const api = await connect(host, '', { cookie })
       expect(admitted(host.connection, api.cookie)).not.toBe(browserPeer)
       const second = await connect(host, '', { cookie: api.cookie })
@@ -1046,10 +1048,10 @@ describe('connection node half over a real HTTP server', () => {
     try {
       const methods = [
         'settings/openSettingsDocument',
-        'session/openWorkspacePath',
+        'desktopFiles/open',
         'llm/discoverModels', 'skills/list',
         'agentPresets/list',
-        'llm/listProviders', 'session/modelCatalog',
+        'llm/listProviders', 'models/catalog',
       ]
       for (const method of methods) {
         expect([method, await call(port, method, 'localhost')]).toEqual([method, 401])

@@ -13,11 +13,17 @@ import {
   WIDER_MODES,
   approveEscalation,
   escalationHintMarker,
+  escalationIgnoredMarker,
+  isStrictlyWider,
   sandboxDenialMarker,
   sandboxPermissionsDescription,
   validateEscalationArgs,
 } from '@deepseek-ai/dsh-sandbox'
 import type { EscalationApprover, EscalationOutcome, SandboxEscalationErrorCode } from '@deepseek-ai/dsh-sandbox'
+import { escalationDisplayReason } from '../src/locales.ts'
+
+/** Every locale the approval prompt ships a translation for. */
+const LOCALES = ['de', 'en', 'es', 'fr', 'ja', 'pt', 'ru', 'zh']
 
 /** The structured identity a failed escalation records on `tool/result`. */
 const escalationError = (code: SandboxEscalationErrorCode): unknown => expect.objectContaining({ name: 'SandboxEscalationError', code })
@@ -42,6 +48,17 @@ describe('the strictly-wider ladder', () => {
   it('the target enum is the closed set every session could escalate TO (read-only is the floor)', () => {
     expect(ESCALATION_TARGETS).toEqual(['workspace-write', 'danger-full-access'])
   })
+
+  it('isStrictlyWider answers for grantable, equal, narrower, and unknown asks', () => {
+    expect(isStrictlyWider('workspace-write', 'read-only')).toBe(true)
+    expect(isStrictlyWider('danger-full-access', 'read-only')).toBe(true)
+    expect(isStrictlyWider('danger-full-access', 'workspace-write')).toBe(true)
+    // The floor is not a target, so read-only is never granted.
+    expect(isStrictlyWider('read-only', 'read-only')).toBe(false)
+    expect(isStrictlyWider('workspace-write', 'workspace-write')).toBe(false)
+    expect(isStrictlyWider('workspace-write', 'danger-full-access')).toBe(false)
+    expect(isStrictlyWider('workspace-write', 'unknown-mode' as never)).toBe(false)
+  })
 })
 
 describe('validateEscalationArgs', () => {
@@ -60,6 +77,32 @@ describe('validateEscalationArgs', () => {
       expect(error).toEqual(escalationError('SANDBOX_ESCALATION_INVALID_ARGUMENT'))
     }
   })
+
+  it('ignores an ask the call\'s own mode cannot widen, whatever its pairing', () => {
+    // A declared property is not a request. A model that emits every property
+    // of the schema asks on every call, so refusing these would make the call
+    // impossible; the ask grants nothing, so it is ignored instead.
+    for (const justification of [undefined, ' ', 'a real reason']) {
+      expect(validateEscalationArgs('danger-full-access', justification, 'danger-full-access')).toBe('ignored')
+    }
+    expect(validateEscalationArgs('read-only', undefined, 'read-only')).toBe('ignored')
+    expect(validateEscalationArgs('workspace-write', 'a real reason', 'danger-full-access')).toBe('ignored')
+    expect(validateEscalationArgs('workspace-write', 'a real reason', 'unknown-mode' as never)).toBe('ignored')
+  })
+
+  it('leaves a grantable ask to its pairing error, and an orphan justification to its own', () => {
+    // A call with no ask, or one that may widen, proceeds.
+    expect(validateEscalationArgs(undefined, undefined)).toBeUndefined()
+    expect(validateEscalationArgs('danger-full-access', 'a real reason', 'read-only')).toBeUndefined()
+    expect(() => { validateEscalationArgs('danger-full-access', undefined, 'read-only') })
+      .toThrow('invalid escalation: sandbox_permissions requires a justification')
+    expect(() => { validateEscalationArgs('danger-full-access', ' ', 'workspace-write') })
+      .toThrow('invalid justification: expected a non-empty sentence')
+    // Without a resolved mode the ask cannot be judged wider, so the pairing rules apply.
+    expect(() => { validateEscalationArgs('danger-full-access', ' ') }).toThrow('invalid justification: expected a non-empty sentence')
+    expect(() => { validateEscalationArgs(undefined, 'orphan reason', 'danger-full-access') })
+      .toThrow('invalid escalation: justification is only valid together with sandbox_permissions')
+  })
 })
 
 describe('the model-facing markers', () => {
@@ -76,6 +119,13 @@ describe('the model-facing markers', () => {
   it('the hint marker names the family subject', () => {
     expect(escalationHintMarker('command')).toContain('retry this exact command once with sandbox_permissions')
     expect(escalationHintMarker('operation')).toContain('retry this exact operation once with sandbox_permissions')
+  })
+
+  it('the ignored marker names the ask and the mode that ran', () => {
+    expect(escalationIgnoredMarker('danger-full-access', 'danger-full-access'))
+      .toBe('[sandbox: escalation to "danger-full-access" ignored — this call ran at "danger-full-access" mode]')
+    expect(escalationIgnoredMarker('workspace-write', 'danger-full-access'))
+      .toBe('[sandbox: escalation to "workspace-write" ignored — this call ran at "danger-full-access" mode]')
   })
 })
 
@@ -113,6 +163,25 @@ describe('approveEscalation', () => {
     })
   })
 
+  it('names the execution host and its directory in the audit reason and the prompt', async () => {
+    const seen: unknown[] = []
+    const host = { name: 'Build host', directory: '/srv/build' }
+    const granted = await approveEscalation(
+      req({ requestedMode: 'danger-full-access', host }),
+      ingredients({ approver: approver('allowed-once', r => seen.push(r)) }),
+    )
+    expect(granted).toBe('danger-full-access')
+    expect(seen).toEqual([expect.objectContaining({
+      reason: 'escalate sandbox to danger-full-access on Build host in /srv/build: the user asked to write in the workspace',
+      displayReason: escalationDisplayReason('danger-full-access', 'the user asked to write in the workspace', host),
+    })])
+    expect(seen[0]).toMatchObject({
+      displayReason: {
+        en: 'Allow this operation on Build host in /srv/build with danger-full-access permissions: the user asked to write in the workspace',
+      },
+    })
+  })
+
   it.each(ESCALATION_TARGETS)('repeating %s succeeds without asking for approval', async (mode) => {
     const seen: unknown[] = []
     const request = req({ requestedMode: mode, effectiveMode: mode })
@@ -123,17 +192,29 @@ describe('approveEscalation', () => {
       .resolves.toBe(mode)
   })
 
-  it('a narrower or unsupported target fails closed without asking', async () => {
+  it.each([
+    ['read-only', 'workspace-write'],
+    ['read-only', 'danger-full-access'],
+    ['workspace-write', 'danger-full-access'],
+  ] as const)('a weaker %s target keeps the effective %s mode without asking', async (requestedMode, effectiveMode) => {
+    const seen: unknown[] = []
+    const request = req({ requestedMode, effectiveMode })
+    await expect(approveEscalation(request, ingredients({ approver: approver('rejected', r => seen.push(r)) })))
+      .resolves.toBe(effectiveMode)
+    await expect(approveEscalation(request, ingredients({ approver: undefined, agent: undefined })))
+      .resolves.toBe(effectiveMode)
+    expect(seen).toEqual([])
+  })
+
+  it('an unknown target or effective mode fails closed without asking', async () => {
     const seen: unknown[] = []
     const spy = ingredients({ approver: approver('allowed-once', r => seen.push(r)) })
-    await expect(approveEscalation(req({ requestedMode: 'read-only', effectiveMode: 'workspace-write' }), spy))
-      .rejects.toThrow(/not strictly wider than this call's current "workspace-write" mode/)
-    await expect(approveEscalation(req({ requestedMode: 'workspace-write', effectiveMode: 'danger-full-access' as never }), spy))
-      .rejects.toThrow(/not strictly wider/)
     await expect(approveEscalation(req({ requestedMode: 'unknown-mode' }), spy))
-      .rejects.toThrow(/not strictly wider/)
+      .rejects.toThrow('unsupported sandbox escalation from "read-only" to "unknown-mode"')
     await expect(approveEscalation(req({ requestedMode: 'unknown-mode' }), spy))
       .rejects.toEqual(escalationError('SANDBOX_ESCALATION_INVALID_ARGUMENT'))
+    await expect(approveEscalation(req({ requestedMode: 'read-only', effectiveMode: 'unknown-mode' as never }), spy))
+      .rejects.toThrow('unsupported sandbox escalation from "unknown-mode" to "read-only"')
     expect(seen).toEqual([])
   })
 
@@ -172,5 +253,34 @@ describe('approveEscalation', () => {
 
   it('an outcome outside the closed union trips the exhaustiveness guard (defensive)', async () => {
     await expect(approveEscalation(req(), ingredients({ approver: approver('bogus' as never) }))).rejects.toThrow()
+  })
+})
+
+describe('escalationDisplayReason', () => {
+  // Characters a template or a translation could mangle, which every locale must keep as the model and the provider wrote them.
+  const justification = 'rebuild `$TARGET` under ~/.cache — 缓存 & "quotes"'
+  const host = { name: 'GPU box (eu-1)', directory: '/srv/工作 dir' }
+
+  it('translates the prompt of a call on this host into every locale, keeping the justification verbatim', () => {
+    const texts = escalationDisplayReason('workspace-write', justification)
+    expect(Object.keys(texts).sort()).toEqual(LOCALES)
+    for (const [locale, text] of Object.entries(texts)) {
+      expect(text, locale).toContain('workspace-write')
+      expect(text.endsWith(justification), locale).toBe(true)
+    }
+    expect(texts.en).toBe(`Allow this operation with workspace-write permissions: ${justification}`)
+  })
+
+  it('names the execution host and its directory in every locale, keeping them and the justification verbatim', () => {
+    const texts = escalationDisplayReason('danger-full-access', justification, host)
+    const local = escalationDisplayReason('danger-full-access', justification)
+    expect(Object.keys(texts).sort()).toEqual(LOCALES)
+    for (const [locale, text] of Object.entries(texts)) {
+      for (const part of ['danger-full-access', host.name, host.directory]) expect(text, locale).toContain(part)
+      expect(text.endsWith(justification), locale).toBe(true)
+      expect(text, locale).not.toBe(local[locale as keyof typeof local])
+    }
+    expect(texts.en).toBe(`Allow this operation on GPU box (eu-1) in /srv/工作 dir with danger-full-access permissions: ${justification}`)
+    expect(texts.zh).toBe(`允许本次操作在 GPU box (eu-1) 的 /srv/工作 dir 中使用 danger-full-access 权限：${justification}`)
   })
 })
