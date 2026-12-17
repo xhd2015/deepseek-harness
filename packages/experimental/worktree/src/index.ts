@@ -1,4 +1,8 @@
-/** Creates a new Git branch and checkout, then changes the calling Session's working directory; restores a removed checkout. */
+/**
+ * Creates a new Git branch and checkout, then changes the calling Session's working directory; moves the
+ * Session into an existing checkout of the pool; returns the Session to the source checkout; restores a
+ * removed checkout.
+ */
 
 import { Context, Service, type Volatile } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
@@ -6,29 +10,32 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-fs'
 import type { SandboxExecutionPolicy } from '@deepseek-ai/dsh-sandbox'
 import type {} from '@deepseek-ai/dsh-sandbox-policy'
+import * as sandboxPolicyGit from '@deepseek-ai/dsh-sandbox-policy-git'
 import type {} from '@deepseek-ai/dsh-settings'
-import { appendPluginRecord } from '@deepseek-ai/dsh-session'
-import type { Session } from '@deepseek-ai/dsh-session'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
+import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
-import type {} from '@deepseek-ai/dsh-working-directory'
+import type { WorkingDirectoryHost } from '@deepseek-ai/dsh-working-directory'
 import { HarnessError } from '@deepseek-ai/dsh-error'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
-import { WorktreeReclamation } from './archive.ts'
+import { within, WorktreeReclamation } from './archive.ts'
 import { WorktreeError } from './error.ts'
 import { PREPARE_DIRECTORY } from './directory.ts'
 import { generatedWorktreeName } from './name.ts'
 import { runCommand, scanCommand } from './process.ts'
 import type { ProcessConfig } from './process.ts'
-import { CREATED_RECORD, worktreeProjection } from './projection.ts'
+import { CREATED_RECORD, ENTERED_RECORD, worktreeProjection } from './projection.ts'
 import type { WorktreeProjectionState } from './projection.ts'
 import { checkoutIdentity, registration, removeCheckout } from './removal.ts'
 import type { GitScan } from './removal.ts'
 import type {
-  CreatedWorktree, CreateWorktreePhase, CreateWorktreeRequest, RestoredWorktree, RestoreWorktreeRequest, WorktreeCleanup,
+  CreatedWorktree, CreateWorktreePhase, CreateWorktreeRequest, EnteredWorktree, EnterWorktreeRequest, RestoredWorktree,
+  RestoreWorktreeRequest, WorktreeCleanup,
 } from './types.ts'
 
 export type {
-  CreatedWorktree, CreateWorktreePhase, CreateWorktreeRequest, RestoredWorktree, RestoreWorktreeRequest, WorktreeCleanup, WorktreeCreation,
+  CreatedWorktree, CreateWorktreePhase, CreateWorktreeRequest, EnteredWorktree, EnterWorktreeRequest, RestoredWorktree,
+  RestoreWorktreeRequest, WorktreeCleanup, WorktreeCreation,
 } from './types.ts'
 export { generatedWorktreeName } from './name.ts'
 export { CREATED_RECORD, createdWorktreeSchema, worktreeProjection } from './projection.ts'
@@ -64,7 +71,12 @@ type ResolvedConfig = Required<Config> & ProcessConfig
 interface WorktreeSpec {
   branch: string
   revision: string
+  /** Whether the remote-tracking branch `revision` is fetched before it is resolved. */
+  fetch: boolean
 }
+
+/** Prefix of the full names of remote-tracking branches. */
+const REMOTE_REFS = 'refs/remotes/'
 
 /** Runs one confined Git command; output with an exit code outside `allowedExitCodes` throws. */
 type GitRun = (directory: string, args: string[], allowedExitCodes?: number[], env?: NodeJS.ProcessEnv) => ReturnType<typeof runCommand>
@@ -83,8 +95,13 @@ function relativePath(value: string): boolean {
 
 /**
  * Creates retained Git worktrees under the mounted filesystem and sandbox
- * providers, records each creation in the Session log, and reclaims a clean,
- * unreferenced checkout when the Session that created it is archived.
+ * providers, moves Sessions into and out of them, records each creation and
+ * entry in the Session log, and reclaims a clean, unreferenced checkout when
+ * the Session that created it is archived. A worktree is a directory on this
+ * machine, so the service refuses with `WORKTREE_HOST_UNSUPPORTED` a creation
+ * or entry while the Session's tool calls run on an execution host, and the
+ * selection of an execution host while the Session's directory is in a
+ * worktree its log records.
  */
 export class WorktreeService extends Service {
   static inject = ['workingDirectory', 'fs', 'subprocess', 'sandbox', 'sandboxPolicy', 'sessionProjections']
@@ -133,13 +150,19 @@ export class WorktreeService extends Service {
 
   protected async [Service.init](): Promise<void> {
     this.projection = await this.ctx.sessionProjections.register(worktreeProjection)
+    this.ctx.on('working-directory/access', async ({ agent, path, signal, host }, next) => {
+      if (host !== undefined && host !== null) await this.refuseHostInWorktree(agent, path, signal, host)
+      return await next()
+    })
+    // Git in a worktree writes the repository's Git directory, outside the Session's workspace root.
+    await this.ctx.plugin(sandboxPolicyGit)
     // Reclamation needs the Workspace archive events and the Session corpus; without
     // them the service only creates and restores, as a headless profile composes it.
-    this.ctx.inject(['workspaceRegistry', 'sessionQuery', 'sessions', 'workingDirectory', 'sandboxPolicy'], (scope) => {
+    this.ctx.inject(['workspaceRegistry', 'sessionQuery', 'sessions', 'workingDirectory'], (scope) => {
       const reclamation = new WorktreeReclamation(scope, {
         retainOnArchive: () => this.config.retainOnArchive.get(),
         exclusiveCheckout: (path, body) => this.exclusiveCheckout(path, body),
-        removeCheckout: (session, request, signal, admit) => this.removeCheckout(session, request, signal, admit),
+        removeCheckout: (request, signal, admit) => this.removeCheckout(request, signal, admit),
       }, this.projection)
       this.reclamation = reclamation
       scope.effect(() => () => { this.reclamation = undefined })
@@ -147,19 +170,23 @@ export class WorktreeService extends Service {
   }
 
   /**
-   * Create a fresh branch and checkout at a pinned local revision, then enter it.
+   * Create a fresh branch and checkout at a pinned local revision, then enter it. A request that asks to fetch
+   * first fetches its remote-tracking branch, only that branch and without tags, then pins the fetched commit.
    * Existing branches or checkout paths fail. Uncommitted files stay in the source checkout.
    * Checkout disables configured clean, smudge, and process filters without changing Git config.
    * Repository-local replacement refs still apply; baseCommit reports the resolved object name.
    * The new checkout becomes current only after Git setup succeeds. Failures may retain newly
    * allocated Git/filesystem artifacts; no branch or checkout is removed automatically.
    * @param agent - caller whose current directory selects the source repository and file policy.
-   * @param request - optional new name and local revision; defaults are generated name and HEAD.
+   * @param request - optional new name, local revision, and fetch switch; defaults are generated name, HEAD, and no fetch.
    * @param signal - cancellation of lookup, creation, and working-directory publication.
    * @param onPhase - receives each stage before it begins; it must not throw.
    * @returns canonical checkout path, branch name, pinned commit, and source repository root.
-   * @throws {WorktreeError} for an invalid request, an existing branch or path, or a failed, oversized, or timed-out
-   *   command; a failure after allocation keeps its `name` and `code` and adds retained-artifact context.
+   * @throws {WorktreeError} for an invalid request, a fetch request whose `from` is not a remote-tracking branch of a
+   *   configured remote, an existing branch or path, or a failed, oversized, or timed-out command, including the
+   *   fetch; a failure after allocation keeps its `name` and `code` and adds retained-artifact context.
+   * @throws {WorktreeError} `WORKTREE_HOST_UNSUPPORTED` before request validation, any command, or any
+   *   directory allocation when the Session's tool calls run on an execution host.
    */
   async create(
     agent: Agent,
@@ -169,6 +196,7 @@ export class WorktreeService extends Service {
   ): Promise<CreatedWorktree> {
     const operationSignal = signal === undefined ? this.lifetime.signal : AbortSignal.any([this.lifetime.signal, signal])
     operationSignal.throwIfAborted()
+    this.assertLocalMachine(agent)
     const operation = this.createCheckout(agent, this.resolve(agent, request), operationSignal, onPhase)
     this.pending.add(operation)
     try {
@@ -189,7 +217,7 @@ export class WorktreeService extends Service {
    * @param agent - caller whose sandbox policy confines the commands.
    * @param request - recorded directory, branch, base commit, and source repository root.
    * @param signal - cancellation of the restoration.
-   * @param onPhase - receives each stage before it begins; it must not throw.
+   * @param onPhase - receives each stage before it begins, never `fetch`; it must not throw.
    * @returns the directory and whether the branch was created again.
    * @throws {WorktreeError} for an invalid request, an existing path, a locked registration, or a failed, oversized,
    *   or timed-out command; a failure after allocation keeps its `name` and `code` and adds retained-artifact context.
@@ -198,7 +226,7 @@ export class WorktreeService extends Service {
     agent: Agent,
     request: RestoreWorktreeRequest,
     signal?: AbortSignal,
-    onPhase?: (phase: CreateWorktreePhase) => void,
+    onPhase?: (phase: Exclude<CreateWorktreePhase, 'fetch'>) => void,
   ): Promise<RestoredWorktree> {
     const operationSignal = signal === undefined ? this.lifetime.signal : AbortSignal.any([this.lifetime.signal, signal])
     operationSignal.throwIfAborted()
@@ -212,27 +240,80 @@ export class WorktreeService extends Service {
   }
 
   /**
-   * Read the archive cleanup of a Session's created checkout; waiting never
-   * starts one. Absent without the Workspace and query providers.
-   * @param session - archived Session whose cleanup is read.
-   * @param revision - null reads at once; a matching revision waits for that attempt to settle.
-   * @returns the attempt state, or null when none exists, the revision was superseded, or the service is stopping.
+   * Move the calling Session into an existing worktree in the pool of the checkout it works in. The
+   * directory `name` selects must lie inside that pool and be a registered worktree of the repository;
+   * neither Git state nor files change. The Session's log records the entry, so {@link exit} returns it to
+   * the checkout it entered from. Archiving the Session never removes a checkout it only entered.
+   * @param agent - caller whose current directory selects the checkout and its pool.
+   * @param request - name of the worktree inside the pool.
+   * @param signal - cancellation of lookup and of the working-directory change.
+   * @returns the entered checkout, its branch, and the checkout the Session entered from.
+   * @throws {WorktreeError} `WORKTREE_INVALID_ARGUMENT` for a name that is not a relative path inside the pool,
+   *   `WORKTREE_NOT_FOUND` when the pool holds no registered worktree of that name, a command failure, and
+   *   `WORKTREE_UNAVAILABLE` after service disposal; or the working-directory service's error when the
+   *   registered directory no longer exists.
+   * @throws {WorktreeError} `WORKTREE_HOST_UNSUPPORTED` before request validation or any command when the Session's
+   *   tool calls run on an execution host.
    */
-  async cleanupOf(session: Session, revision: number | null): Promise<WorktreeCleanup | null> {
-    return await this.reclamation?.cleanupOf(session, revision) ?? null
+  async enter(agent: Agent, request: EnterWorktreeRequest, signal?: AbortSignal): Promise<EnteredWorktree> {
+    const operationSignal = signal === undefined ? this.lifetime.signal : AbortSignal.any([this.lifetime.signal, signal])
+    operationSignal.throwIfAborted()
+    this.assertLocalMachine(agent)
+    const operation = this.enterCheckout(agent, request, operationSignal)
+    this.pending.add(operation)
+    try {
+      return await operation
+    } finally {
+      this.pending.delete(operation)
+    }
   }
 
   /**
-   * Inspect a recorded checkout under the Session's policy and, when eligible
-   * and admitted, remove it and its registration without force or branch
-   * deletion. A rejection can leave a partial directory; the branch stays.
+   * Return the calling Session from the worktree it works in to the checkout it entered that worktree
+   * from: the source checkout of a creation, or the checkout whose pool holds an entered worktree. The
+   * worktree is the recorded creation or entry, the Session's own or fork-inherited, with the longest
+   * directory containing the Session's current directory. Its checkout and branch remain.
+   * @param agent - caller whose current directory lies in a recorded worktree.
+   * @param signal - cancellation of directory validation and of the working-directory change.
+   * @returns the worktree the Session left; the Session now works in its `repositoryRoot`.
+   * @throws {WorktreeError} `WORKTREE_NOT_ENTERED` when no recorded worktree contains the current directory and
+   *   `WORKTREE_UNAVAILABLE` after service disposal, or the working-directory service's error when the source
+   *   checkout no longer exists.
    */
-  private async removeCheckout(
-    session: Session, request: RestoreWorktreeRequest, signal: AbortSignal, admit: () => boolean,
-  ): Promise<boolean> {
+  async exit(agent: Agent, signal?: AbortSignal): Promise<CreatedWorktree | EnteredWorktree> {
+    const operationSignal = signal === undefined ? this.lifetime.signal : AbortSignal.any([this.lifetime.signal, signal])
+    operationSignal.throwIfAborted()
+    const cwd = await this.ctx.workingDirectory.ensure(agent, operationSignal)
+    const left = this.recordedWorktree(agent.session, cwd)
+    if (left === undefined) {
+      throw new WorktreeError(`cannot exit a worktree: no recorded worktree contains the working directory ${JSON.stringify(cwd)}`, 'WORKTREE_NOT_ENTERED')
+    }
+    await this.ctx.workingDirectory.set(agent, left.repositoryRoot, operationSignal)
+    return left
+  }
+
+  /**
+   * Read the archive cleanup of a Session's created checkout; waiting never
+   * starts one. Absent without the Workspace and query providers.
+   * @param sessionId - archived Session whose cleanup is read; reading neither loads nor resumes it.
+   * @param revision - null reads at once; a matching revision waits for that attempt to settle.
+   * @returns the attempt state, or null when none exists, the revision was superseded, or the service is stopping.
+   */
+  async cleanupOf(sessionId: SessionId, revision: number | null): Promise<WorktreeCleanup | null> {
+    return await this.reclamation?.cleanupOf(sessionId, revision) ?? null
+  }
+
+  /**
+   * Inspect a recorded checkout and, when eligible and admitted, remove it and
+   * its registration without force or branch deletion. Archiving is the user's
+   * authorization, so Git runs unconfined by any Session's sandbox policy; the
+   * inspection bounds it to a clean checkout of the configured pool registered
+   * on the recorded branch. A rejection can leave a partial directory; the branch stays.
+   */
+  private async removeCheckout(request: RestoreWorktreeRequest, signal: AbortSignal, admit: () => boolean): Promise<boolean> {
     const control = AbortSignal.any([this.lifetime.signal, signal])
     control.throwIfAborted()
-    const policy = this.ctx.sandboxPolicy.resolve({ session })
+    const policy: SandboxExecutionPolicy = { mode: 'danger-full-access', workspaceRoot: request.repositoryRoot }
     const git = { read: this.gitRunner(policy, control), scan: this.gitScanner(policy, control) }
     const operation = removeCheckout(this.ctx, this.config.directory, request, git, control, admit)
     this.pending.add(operation)
@@ -247,21 +328,70 @@ export class WorktreeService extends Service {
     return operation
   }
 
+  /**
+   * Refuse an access that selects an execution host while the directory the Session would work in lies in a
+   * worktree its log records: the files of a worktree are on this machine, where its tool calls run.
+   * @param agent - Agent whose Session the access changes.
+   * @param path - requested path, or null for the Session's current directory.
+   * @param signal - cancellation of the path resolution.
+   * @param host - execution host the access would select.
+   * @throws {WorktreeError} `WORKTREE_HOST_UNSUPPORTED` when a recorded worktree contains the directory. A path that
+   *   does not resolve is not refused: the working-directory service resolves it again and reports it.
+   */
+  private async refuseHostInWorktree(agent: Agent, path: string | null, signal: AbortSignal, host: WorkingDirectoryHost): Promise<void> {
+    let directory = this.ctx.workingDirectory.get(agent.session)
+    if (path !== null) {
+      try {
+        directory = this.ctx.fs.processPath(await this.ctx.fs.resolve(path, { cwd: directory, signal }))
+      } catch {
+        // The working-directory service resolves the path again and reports why it cannot.
+        return
+      }
+    }
+    const worktree = this.recordedWorktree(agent.session, directory)
+    if (worktree === undefined) return
+    throw new WorktreeError(
+      `Tool calls of this session cannot run on host ${JSON.stringify(host.id)} while its working directory is in the worktree ${JSON.stringify(worktree.path)}, whose files are on the local machine. Leave the worktree first, then select the host.`,
+      'WORKTREE_HOST_UNSUPPORTED',
+    )
+  }
+
+  /**
+   * Find the recorded worktree a directory lies in.
+   * @param session - Session whose recorded creations and entries, its own or fork-inherited, are read.
+   * @param directory - absolute directory, as the Session records it or as a request resolves.
+   * @returns the recorded worktree with the longest directory containing `directory`, or undefined when none
+   *   contains it. Among records of one directory the last wins: a creation, which carries the base commit, over an
+   *   entry.
+   */
+  private recordedWorktree(session: Session, directory: string): CreatedWorktree | EnteredWorktree | undefined {
+    const state = this.projection.stateOf(session)
+    let found: CreatedWorktree | EnteredWorktree | undefined
+    for (const worktree of [...state.entered, ...state.created.map(creation => creation.worktree)]) {
+      if (within(worktree.path, directory) && (found === undefined || worktree.path.length >= found.path.length)) found = worktree
+    }
+    return found
+  }
+
   private resolve(agent: Agent, request: CreateWorktreeRequest): WorktreeSpec {
     const branch = request.name ?? generatedWorktreeName(this.config.namePrefix, agent.session.id)
     if (!relativePath(branch) || branch.startsWith('-')) throw new WorktreeError('worktree name must be a relative Git branch name', 'WORKTREE_INVALID_ARGUMENT')
     const revision = request.from ?? 'HEAD'
     if (revision.length === 0) throw new WorktreeError('worktree from must name a local commit, branch, or tag', 'WORKTREE_INVALID_ARGUMENT')
-    return { branch, revision }
+    const fetch = request.fetch === true
+    if (fetch && !revision.startsWith(REMOTE_REFS)) {
+      throw new WorktreeError('worktree fetch needs from to name a remote-tracking branch under refs/remotes/', 'WORKTREE_INVALID_ARGUMENT')
+    }
+    return { branch, revision, fetch }
   }
 
   private async createCheckout(
     agent: Agent,
-    { branch, revision }: WorktreeSpec,
+    { branch, revision, fetch }: WorktreeSpec,
     signal: AbortSignal,
     onPhase: ((phase: CreateWorktreePhase) => void) | undefined,
   ): Promise<CreatedWorktree> {
-    onPhase?.('prepare')
+    onPhase?.(fetch ? 'fetch' : 'prepare')
     const cwd = await this.ctx.workingDirectory.ensure(agent, signal)
     const policy = this.ctx.sandboxPolicy.resolve({ session: agent.session })
     const run = this.gitRunner(policy, signal)
@@ -269,6 +399,10 @@ export class WorktreeService extends Service {
     const rootOutput = await run(cwd, ['rev-parse', '--show-toplevel'])
     const rootTarget = await this.ctx.fs.resolve(rootOutput.stdout.replace(/\r?\n$/, ''), { cwd, signal })
     const repositoryRoot = this.ctx.fs.processPath(rootTarget)
+    if (fetch) {
+      await fetchRemoteBranch(run, repositoryRoot, revision)
+      onPhase?.('prepare')
+    }
     const base = await run(repositoryRoot, ['rev-parse', '--verify', '--end-of-options', `${revision}^{commit}`])
     const baseCommit = base.stdout.trim()
     const existing = await run(repositoryRoot, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`], [0, 1])
@@ -293,14 +427,38 @@ export class WorktreeService extends Service {
     }
   }
 
+  private async enterCheckout(agent: Agent, { name }: EnterWorktreeRequest, signal: AbortSignal): Promise<EnteredWorktree> {
+    if (!relativePath(name)) throw new WorktreeError('worktree name must be a relative path inside the worktree pool', 'WORKTREE_INVALID_ARGUMENT')
+    const cwd = await this.ctx.workingDirectory.ensure(agent, signal)
+    const policy = this.ctx.sandboxPolicy.resolve({ session: agent.session })
+    const rootOutput = await this.gitRunner(policy, signal)(cwd, ['rev-parse', '--show-toplevel'])
+    const rootTarget = await this.ctx.fs.resolve(rootOutput.stdout.replace(/\r?\n$/, ''), { cwd, signal })
+    const repositoryRoot = this.ctx.fs.processPath(rootTarget)
+    const pool = await this.ctx.fs.resolve(this.config.directory, { cwd: repositoryRoot, signal })
+    const poolPath = this.ctx.fs.processPath(pool)
+    const target = await this.ctx.fs.resolve(name, { cwd: poolPath, signal })
+    // A link that leaves the pool resolves outside it; only a directory inside the pool may become the workspace.
+    const fields = this.ctx.fs.contains(pool, target)
+      ? await registration(this.ctx, repositoryRoot, target, this.gitScanner(policy, signal), signal)
+      : undefined
+    if (fields === undefined) {
+      throw new WorktreeError(`cannot enter worktree ${JSON.stringify(name)}: ${poolPath} holds no registered worktree of that name`, 'WORKTREE_NOT_FOUND')
+    }
+    const branch = fields.find(field => field.startsWith('branch refs/heads/'))?.slice('branch refs/heads/'.length)
+    const path = await this.ctx.workingDirectory.set(agent, this.ctx.fs.processPath(target), signal)
+    const entered: EnteredWorktree = { path, ...branch === undefined ? {} : { branch }, repositoryRoot }
+    appendPluginRecord(agent.session, ENTERED_RECORD, entered)
+    return entered
+  }
+
   private async restoreCheckout(
     agent: Agent,
     { path, branch, baseCommit, repositoryRoot }: RestoreWorktreeRequest,
     signal: AbortSignal,
-    onPhase: ((phase: CreateWorktreePhase) => void) | undefined,
+    onPhase: ((phase: Exclude<CreateWorktreePhase, 'fetch'>) => void) | undefined,
   ): Promise<RestoredWorktree> {
     onPhase?.('prepare')
-    const policy = this.ctx.sandboxPolicy.resolve({ session: agent.session })
+    const policy = this.sourcePolicy(agent.session, repositoryRoot)
     const run = this.gitRunner(policy, signal)
     if (await this.ctx.fs.lstat(path, undefined, signal) !== undefined) throw new WorktreeError(`worktree path already exists: ${path}`, 'WORKTREE_ALREADY_EXISTS')
     if (!relativePath(branch) || branch.startsWith('-')) throw new WorktreeError('worktree branch must be a relative Git branch name', 'WORKTREE_INVALID_ARGUMENT')
@@ -312,7 +470,7 @@ export class WorktreeService extends Service {
     await assertBranchName(run, repositoryRoot, branch, 'worktree branch')
     await run(repositoryRoot, ['rev-parse', '--verify', '--end-of-options', `${baseCommit}^{commit}`])
     const scan = this.gitScanner(policy, signal)
-    const fields = await registration(this.ctx, { path, branch, baseCommit, repositoryRoot }, identity.target, scan, signal)
+    const fields = await registration(this.ctx, repositoryRoot, identity.target, scan, signal)
     if (fields !== undefined) {
       if (fields.some(field => field === 'locked' || field.startsWith('locked '))) throw new WorktreeError(`worktree is locked: ${path}`, 'WORKTREE_LOCKED')
       if (await this.ctx.fs.lstat(path, undefined, signal) !== undefined) throw new WorktreeError(`worktree path already exists: ${path}`, 'WORKTREE_ALREADY_EXISTS')
@@ -334,6 +492,29 @@ export class WorktreeService extends Service {
     } catch (error) {
       throw retainedFailure(`Could not restore worktree ${branch} at ${path}. Any created checkout and branch are retained.`, error, signal)
     }
+  }
+
+  /**
+   * The policy restoration runs under: the Session's mode and grants, bounded by the source
+   * checkout of the recorded worktree instead of the Session's own root, which may be the worktree
+   * directory, removed or being removed.
+   */
+  private sourcePolicy(session: Session, repositoryRoot: string): SandboxExecutionPolicy {
+    return { ...this.ctx.sandboxPolicy.resolve({ session }), workspaceRoot: repositoryRoot }
+  }
+
+  /**
+   * Require that the Session's tool calls run on this machine, where a checkout is a directory.
+   * @param agent - caller whose Session's tool calls must run here.
+   * @throws {WorktreeError} `WORKTREE_HOST_UNSUPPORTED` when they run on an execution host, naming that host.
+   */
+  private assertLocalMachine(agent: Agent): void {
+    const host = this.ctx.workingDirectory.host(agent.session)
+    if (host === undefined) return
+    throw new WorktreeError(
+      `A worktree is a directory on the local machine, and this session's tool calls run on host ${JSON.stringify(host.id)}. Create or enter a worktree while its tool calls run on the local machine.`,
+      'WORKTREE_HOST_UNSUPPORTED',
+    )
   }
 
   /** Confine Git commands to the caller's sandbox policy, collecting bounded stdout. */
@@ -376,6 +557,32 @@ export class WorktreeService extends Service {
 async function assertBranchName(run: GitRun, directory: string, branch: string, field: string): Promise<void> {
   const checked = await run(directory, ['check-ref-format', `refs/heads/${branch}`], [0, 1])
   if (checked.exitCode !== 0) throw new WorktreeError(`${field} must be a valid Git branch name`, 'WORKTREE_INVALID_ARGUMENT')
+}
+
+/**
+ * Fetch one remote branch into its remote-tracking branch, without tags, submodules, `FETCH_HEAD`, or automatic
+ * maintenance.
+ * @param run - confined Git runner.
+ * @param repositoryRoot - root of the source checkout.
+ * @param ref - remote-tracking branch `refs/remotes/<remote>/<branch>`.
+ * @throws {WorktreeError} `WORKTREE_INVALID_ARGUMENT` when no configured remote owns `ref`; the command's failure when
+ *   listing the remotes or fetching fails.
+ */
+async function fetchRemoteBranch(run: GitRun, repositoryRoot: string, ref: string): Promise<void> {
+  const rest = ref.slice(REMOTE_REFS.length)
+  const listed = await run(repositoryRoot, ['remote'])
+  // A remote name may contain slashes, so the longest configured name that owns the ref wins.
+  const [remote] = listed.stdout.split(/\r?\n/)
+    .filter(name => name.length > 0 && rest.startsWith(`${name}/`))
+    .sort((left, right) => right.length - left.length)
+  const branch = remote === undefined ? '' : rest.slice(remote.length + 1)
+  if (remote === undefined || !relativePath(branch)) {
+    throw new WorktreeError(`worktree from is not a remote-tracking branch of a configured remote: ${ref}`, 'WORKTREE_INVALID_ARGUMENT')
+  }
+  await run(repositoryRoot, [
+    'fetch', '--quiet', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head', '--no-auto-maintenance',
+    '--end-of-options', remote, `+refs/heads/${branch}:${ref}`,
+  ])
 }
 
 /**

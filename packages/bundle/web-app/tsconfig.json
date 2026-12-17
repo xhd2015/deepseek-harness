@@ -30,10 +30,13 @@
       "path": "../../host/frontend-static"
     },
     {
-      "path": "../../host/webserver"
+      "path": "../../host/webserver/tsconfig.host.json"
     },
     {
       "path": "../../util/launch-environment"
+    },
+    {
+      "path": "../../util/home-paths"
     },
     {
       "path": "../../shell/shell-env"

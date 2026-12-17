@@ -197,14 +197,14 @@ export interface TokenUsage {
 
 /**
  * Request price of one ordered image occurrence under one exact model route's
- * request projection. Every occurrence resolves to the pair the wire actually
- * carries: provider visual tokens for a retained image, plus the model-visible
+ * request projection. The adapter estimates the visual tokens for a retained
+ * image from provider rules or a heuristic and supplies the model-visible
  * text sent with or instead of it (request-preview handle, offload placeholder,
- * or text-only substitution). The caller prices `text` with its own text
- * estimator so provider pricing never fixes a text tokenization.
+ * or text-only substitution). The caller adds its own estimate for this text
+ * to the estimated visual tokens.
  */
 export interface LlmImageRequestPrice {
-  /** Provider visual tokens for the retained request image; 0 when only text represents this occurrence. */
+  /** Estimated visual tokens for a retained image, or 0 when only text represents this occurrence. */
   visualTokens: number
   /** Model-visible text sent for this occurrence, to be priced by the caller's text estimator. */
   text: string
@@ -282,6 +282,13 @@ export interface LlmConfigurableProvider {
   nativeAuth?: LlmNativeAuth
   /** Configuration diagnostic for repair; unaffected models may remain serviceable. */
   error?: string
+  /**
+   * Per-model refusals on this route, keyed by model id: each entry is why a
+   * model the profile names cannot serve a request while its siblings still do.
+   * A configuration surface shows the text on that model's own row, which is
+   * where the field the diagnostic names is edited.
+   */
+  modelErrors?: Record<string, string>
 }
 
 /** Authentication a provider route performs without a credential reference in its profile. */
@@ -382,6 +389,14 @@ export interface LlmModelInfo {
    * omits it, and no model request or Session event carries it.
    */
   badge?: LlmModelBadge
+  /**
+   * Why this entry cannot serve a request, when the adapter lists a model its
+   * own configuration names but it refuses to serve. Present means listed for
+   * repair, not selectable: a selector shows the text and offers no way to
+   * choose it, and a request naming it fails with this text. Absent means the
+   * adapter raises no objection — it is not a promise the request succeeds.
+   */
+  unavailable?: string
 }
 
 /** Provider-owned context capacity for one exact provider/model route. */
@@ -432,10 +447,10 @@ export interface LlmModelReasoningInfo {
 }
 
 /**
- * How a model applies a system prompt that changes mid-conversation.
- * `'in-history'`: the model reads the latest `system` message at any position
- * of `messages` as the complete effective system prompt, so a changed prompt
- * can follow the cached history instead of rewriting message 0.
+ * Whether a model accepts native system updates within conversation history.
+ * `'in-history'` preserves later system messages as additions or explicit
+ * supersession notices. Without it, the adapter uses its supported prompt or
+ * reminder format. This capability does not select system-section admission.
  */
 export type SystemPromptUpdate = 'in-history'
 

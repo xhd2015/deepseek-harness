@@ -18,11 +18,15 @@ import {
   type ReasoningEffortId, createUserMessage, freezeMessage,
 } from '@deepseek-ai/dsh-llm'
 import type { MessageId, MessageSource } from '@deepseek-ai/dsh-llm'
-import { buildForkSeed } from '@deepseek-ai/dsh-session/fork'
+import type {} from '@deepseek-ai/dsh-compaction'
+import { buildCompactedSeed } from './compacted-seed.ts'
+import { isSessionRunning } from './list.ts'
 import { SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent, SessionHeader, SessionId, UserMessage } from '@deepseek-ai/dsh-session'
+import type { SessionForkMeta } from '@deepseek-ai/dsh-session-data'
 import { SessionQueryError, type SessionObservation } from '@deepseek-ai/dsh-session-query'
 import { SessionTitleInvalidError } from '@deepseek-ai/dsh-session-title'
+import { isAbsoluteWorkspacePath } from '@deepseek-ai/dsh-util-workspace-path'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
 import { RemoteError, remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import type { Workspace } from '@deepseek-ai/dsh-workspace'
@@ -35,21 +39,34 @@ import {
   hasApiSessionSubagentOwner,
   type ApiSessionCreated,
 } from './agent.ts'
+import { forkUnavailableMessage, resolveForkBoundary, type ForkCut } from './fork-cut.ts'
 import type {
   SessionAttachmentRequest,
   SessionAttachmentValue,
   SessionCancelRequest,
+  SessionPauseRequest,
+  SessionPauseValue,
+  SessionUnpauseRequest,
+  SessionUnpauseValue,
   SessionCancelValue,
   SessionCreateRequest,
   SessionCreateValue,
+  SessionCompactIntoNewRequest,
+  SessionCompactIntoNewValue,
   SessionForkRequest,
   SessionForkValue,
+  SessionEditRequest,
+  SessionEditValue,
+  SessionInjectRequest,
+  SessionInjectValue,
   SessionPromptRequest,
   SessionPromptValue,
   SessionRenameRequest,
   SessionRenameValue,
   SessionSelectModelRequest,
   SessionSelectModelValue,
+  SessionSetThinkingCapAutoContinueRequest,
+  SessionSetThinkingCapAutoContinueValue,
   SessionUpdateQueueRequest,
   SessionUpdateQueueValue,
   SessionRequestId,
@@ -68,21 +85,28 @@ export function hasPromptContent(content: readonly PromptContentCandidate[]): bo
   return content.some(part => part.type !== 'text' || part.text.trim().length > 0)
 }
 
-/**
- * Resolve the omitted-`atSeq` default to the latest completed-turn prefix,
- * including standalone events before the next turn begins.
- */
-function latestCompletedPrefixBoundary(events: readonly SessionEvent[]): SessionSeq | undefined {
-  const lastTurnEnd = events.findLast(event => event.type === 'turn/end')
-  if (lastTurnEnd === undefined) return undefined
-  let boundary = lastTurnEnd.seq
-  for (const next of events.slice(boundary + 1)) {
-    if (next.type === 'turn/start' || (next.type === 'user/message' && next.surfaceOp === 'append')
-      || next.type === 'agent/inbox/spliced') break
-    boundary = next.seq
-  }
-  return boundary
+/** Work one fork caller runs on the unpublished child Agent during its setup. */
+export type ForkSetupHook = (agentCtx: Context, agent: Agent) => void | Promise<void>
+
+/** What one fork caller chooses for the source it inspected. */
+export interface ForkPlan {
+  /** The cut, resolved over the source's stored events. */
+  readonly cut: ForkCut
+  /** Child header fields that classify the child and name its source; omitted for an ordinary fork. */
+  readonly meta?: Pick<SessionForkMeta, 'origin' | 'parentSession'>
+  /** Explicit child working directory; omission copies the source cwd and attaches the source's Workspace. */
+  readonly cwd?: string
+  /** Runs first in the child's setup, before model selection is installed and the Agent preset mounts. */
+  readonly beforePresetMount?: ForkSetupHook
+  /** Runs last in the child's setup, after the Agent preset mounts. */
+  readonly afterPresetMount?: ForkSetupHook
 }
+
+/**
+ * Inspect the observed source and choose its fork. A refusal is thrown as the
+ * `RemoteError` the caller reports; nothing is stored before the plan returns.
+ */
+export type ForkPlanner = (source: SessionObservation) => ForkPlan | Promise<ForkPlan>
 
 /** Implements Session business commands delegated by the Session Controller Remote service. */
 export class SessionCommandController {
@@ -92,6 +116,15 @@ export class SessionCommandController {
     messages: Set<MessageId>
     requests: Set<SessionRequestId>
   }>()
+
+  /**
+   * Committed injection receipts by request id. An injected batch cannot be
+   * recognized from the log alone (an assistant event carries no request id),
+   * so the retry contract is scoped to this process: the caller that mints the
+   * id is the one retrying it.
+   */
+  private readonly injectReceipts = new Map<SessionRequestId, SessionInjectValue>()
+  private readonly editReceipts = new Map<SessionRequestId, SessionEditValue>()
 
   private continuation!: ProjectionHandle<ContinuationState>
 
@@ -131,12 +164,38 @@ export class SessionCommandController {
       }
     }
     const cwd = workspace?.path ?? request.cwd ?? this.defaultCwd
+    // Validate the requested initial route and effort before anything is created,
+    // so a bad pair fails without leaving a Session behind.
+    let modelSelection: AgentModelSelection | undefined
+    if (request.modelSelection !== undefined) {
+      const requested = request.modelSelection
+      try {
+        await this.requireModel(requested)
+        const candidate: AgentModelSelection = {
+          provider: requested.provider,
+          model: requested.model,
+          ...(requested.reasoningEffort === undefined
+            ? {}
+            : { reasoningEffort: brandString<ReasoningEffortId>(requested.reasoningEffort) }),
+        }
+        await this.ctx.llm.resolveCallConfig(candidate)
+        modelSelection = candidate
+      } catch (error: unknown) {
+        if (remoteErrorOf(error) !== undefined) throw error
+        throw new RemoteError(
+          'session/model-unavailable',
+          error instanceof Error ? error.message : String(error),
+          { provider: requested.provider, model: requested.model },
+        )
+      }
+    }
     let created: ApiSessionCreated
     try {
       created = await this.agents.createSession({
         ...(request.sessionId === undefined ? {} : { sessionId: request.sessionId }),
         cwd,
         ...(request.agentPreset === undefined ? {} : { agentPreset: request.agentPreset }),
+        ...(modelSelection === undefined ? {} : { modelSelection }),
         reusable: sessionId => !this.ctx.workspaceRegistry.archivedSessionIds.includes(sessionId)
           && (workspace === undefined || workspace.sessionIds.includes(sessionId)),
       })
@@ -155,7 +214,35 @@ export class SessionCommandController {
         )
       }
     }
-    return { sessionId, ...(created.agentPreset === undefined ? {} : { agentPreset: created.agentPreset }) }
+    return {
+      sessionId,
+      ...(created.agentPreset === undefined ? {} : { agentPreset: created.agentPreset }),
+      ...(created.modelSelection === undefined ? {} : { modelSelection: created.modelSelection }),
+    }
+  }
+
+  /**
+   * Record the Session-local thinking-cap auto-continue policy after resuming the Session.
+   * @param request - Session identity and requested policy.
+   * @returns the policy stored on the Session log and the seq the Client applies.
+   */
+  async setThinkingCapAutoContinue(
+    request: SessionSetThinkingCapAutoContinueRequest,
+  ): Promise<SessionSetThinkingCapAutoContinueValue> {
+    const agent = await this.resolveAgent(request.sessionId)
+    const current = this.ctx.sessionProjections
+      .getProjections(agent.session, ['thinkingCapAutoContinue'])
+      .values.thinkingCapAutoContinue
+    if (current === request.enabled) {
+      const cursor = Number(agent.session.seq)
+      return { enabled: request.enabled, seq: cursor === 0 ? 0 : cursor - 1 }
+    }
+    const event = agent.session.append(
+      'session/thinking-cap-auto-continue',
+      { enabled: request.enabled },
+      { ignorable: true },
+    )
+    return { enabled: request.enabled, seq: event.seq }
   }
 
   /**
@@ -223,79 +310,107 @@ export class SessionCommandController {
   /**
    * Create a new ordinary Session from an exact event prefix. An explicit
    * `atSeq` is the inclusive cut; an omitted value selects the latest
-   * completed-turn prefix. An open cut receives synthetic fork closers.
+   * completed-turn prefix. The cut is a stored event: the interrupted-turn
+   * closers a cold read appends in memory are neither selected nor inherited.
+   * An open cut receives synthetic fork closers. The child records no source.
    * @param request - source Session and optional exact event boundary.
    * @returns the new Session identity.
    */
   async fork(request: SessionForkRequest): Promise<SessionForkValue> {
-    let atSeq: ReturnType<typeof SessionSeq> | undefined
+    let cut: ForkCut
     try {
-      atSeq = request.atSeq === undefined ? undefined : SessionSeq(request.atSeq)
+      cut = request.atSeq === undefined ? { kind: 'latest-completed-turn' } : { kind: 'exact', seq: SessionSeq(request.atSeq) }
     } catch {
       throw new RemoteError('gateway/bad-request', 'atSeq must be a non-negative safe integer', {})
     }
-    let observed: SessionObservation
-    try {
-      observed = await this.ctx.sessionQuery.observeSession(request.sessionId)
-    } catch (error) {
-      if (error instanceof SessionQueryError
-        && error.code === 'SESSION_QUERY_SESSION_NOT_FOUND') {
-        throw new RemoteError('session/not-found', `session "${request.sessionId}" not found`, {
+    if (request.allowMigration === false && this.ctx.sessions.get(request.sessionId) === undefined) {
+      const stored = await this.ctx.get('sessionPersistence')?.stat(request.sessionId)
+      if (stored?.formatStatus === 'migration-required' && this.ctx.sessions.get(request.sessionId) === undefined) {
+        throw new RemoteError('session/migration-required', 'Open the source Session to complete migration before forking', {
           sessionId: request.sessionId,
         })
       }
-      throw new RemoteError(
-        'gateway/internal',
-        `fork source unavailable for session "${request.sessionId}": ${String(error)}`,
-        {},
-      )
+    }
+    return this.forkSession(request.sessionId, (source) => {
+      const cwd = request.cwd === undefined ? undefined : this.forkChildCwd(request.cwd, source.header.cwd)
+      return {
+        cut,
+        ...(cwd === undefined ? {} : { cwd }),
+      }
+    })
+  }
+
+  /**
+   * Fork one Session into a live child: observe the source without resuming
+   * it, let `plan` inspect it and choose the cut, resolve that cut over the
+   * source's stored events, store the child through `ReadonlySessionData.fork`,
+   * publish its Agent composed from the source's Agent preset, and attach it to
+   * the Workspace the source belongs to, or the one registered at a chosen child `cwd`. The source is never changed.
+   * @param sessionId - source Session.
+   * @param plan - inspects the observed source and returns the cut, child header fields, and setup hooks.
+   * @returns the new Session identity.
+   * @throws {RemoteError} `session/not-found`; whatever `plan` throws; `session/fork-unavailable` when no stored
+   *   event satisfies the cut; the `agent-preset/*` refusal of the source's Agent preset, before any child is
+   *   stored; `gateway/internal` when the source cannot be read, its Workspace cannot be resolved, or the child
+   *   cannot be stored or published, in which case a stored child stays a complete stored Session; or
+   *   `session/workspace-attach-failed`, carrying the child id, once the child is published.
+   */
+  async forkSession(sessionId: SessionId, plan: ForkPlanner): Promise<SessionForkValue> {
+    let observed: SessionObservation
+    try {
+      observed = await this.ctx.sessionQuery.observeSession(sessionId)
+    } catch (error) {
+      if (error instanceof SessionQueryError
+        && error.code === 'SESSION_QUERY_SESSION_NOT_FOUND') {
+        throw new RemoteError('session/not-found', `session "${sessionId}" not found`, { sessionId })
+      }
+      throw new RemoteError('gateway/internal', `fork source unavailable for session "${sessionId}": ${String(error)}`, {})
     }
     using source = observed
-    const boundary = atSeq ?? latestCompletedPrefixBoundary(source.events)
-    if (boundary === undefined || source.events[boundary]?.seq !== boundary) {
-      throw new RemoteError(
-        'session/fork-unavailable',
-        request.atSeq === undefined
-          ? `session "${request.sessionId}" has no completed turn to fork from`
-          : `event ${String(request.atSeq)} does not exist in session "${request.sessionId}" (last seq: ${String(source.events.at(-1)?.seq ?? 'none')})`,
-        { sessionId: request.sessionId },
-      )
+    const chosen = await plan(source)
+    let stored: readonly SessionEvent[]
+    try {
+      // A cold observation also holds the closers its read appended in memory; only stored events are fork points.
+      stored = await source.data.readEvents(SessionLogOffset(0), source.persistedEventCount ?? SessionLogOffset(source.cursor + 1))
+    } catch (error) {
+      throw new RemoteError('gateway/internal', `fork source unavailable for session "${sessionId}": ${String(error)}`, {})
     }
-    const seed = buildForkSeed(source.events, boundary)
+    const boundary = resolveForkBoundary(stored, chosen.cut)
+    if (boundary === undefined) {
+      throw new RemoteError('session/fork-unavailable', forkUnavailableMessage(sessionId, stored, chosen.cut), { sessionId })
+    }
+    const cwd = chosen.cwd
     let workspace: Workspace | undefined
     try {
-      workspace = await this.forkWorkspace(source.header)
+      workspace = cwd === undefined
+        ? await this.forkWorkspace(source.header)
+        : this.forkWorkspaceAt(cwd)
     } catch (error) {
-      throw new RemoteError(
-        'gateway/internal',
-        `failed to resolve fork workspace for session "${request.sessionId}": ${String(error)}`,
-        {},
-      )
+      throw new RemoteError('gateway/internal', `failed to resolve fork workspace for session "${sessionId}": ${String(error)}`, {})
     }
     const childId = brandString<SessionId>(`session-${randomUUID()}`)
     const composition = await this.agents.composeAgent(this.agents.presetForObservation(source))
     try {
-      const { provider, model } = this.ctx.agentDefaultModel.currentSelection()
-      await this.ctx.agents.create({
-        sessionId: childId,
-        seed,
-        inheritedEventCount: SessionLogOffset(boundary + 1),
+      const child = await source.data.fork(childId, {
+        at: boundary,
         meta: {
-          ...(source.header.cwd === undefined ? {} : { cwd: source.header.cwd }),
-          isSeeded: true,
-          ...(composition.agentPreset === undefined
-            ? {}
-            : { agentPreset: composition.agentPreset }),
+          ...chosen.meta,
+          ...(cwd === undefined ? {} : { cwd }),
+          ...(composition.agentPreset === undefined ? {} : { agentPreset: composition.agentPreset }),
         },
-        agentOptions: { provider, model },
-        setup: composition.setup,
+      })
+      await this.ctx.agents.createFromData(child, {
+        mode: 'create',
+        agentOptions: this.agents.agentOptions(),
+        setup: async (agentCtx, agent) => {
+          await chosen.beforePresetMount?.(agentCtx, agent)
+          await composition.setup(agentCtx, agent)
+          await chosen.afterPresetMount?.(agentCtx, agent)
+        },
       })
     } catch (error) {
-      throw new RemoteError(
-        'gateway/internal',
-        `failed to fork session "${request.sessionId}": ${String(error)}`,
-        {},
-      )
+      // TODO: once Sessions can be deleted, delete `childId` here when `createFromData` failed after `data.fork` stored it.
+      throw new RemoteError('gateway/internal', `failed to fork session "${sessionId}": ${String(error)}`, {})
     }
     if (workspace !== undefined) {
       try {
@@ -309,6 +424,190 @@ export class SessionCommandController {
       }
     }
     return { sessionId: childId }
+  }
+
+  /**
+   * Reset one Session into a new one seeded with its compacted context.
+   *
+   * The source is compacted first, then only its post-compaction surface is
+   * materialized as the child's log, so the child starts at the compacted size
+   * instead of copying the source history. The source stays readable.
+   * @param request - source Session identity and optional child cwd.
+   * @returns the child identity and whether a compaction ran.
+   */
+  async compactIntoNew(request: SessionCompactIntoNewRequest): Promise<SessionCompactIntoNewValue> {
+    let observed: SessionObservation
+    try {
+      observed = await this.ctx.sessionQuery.observeSession(request.sessionId)
+    } catch (error) {
+      if (error instanceof SessionQueryError && error.code === 'SESSION_QUERY_SESSION_NOT_FOUND') {
+        throw new RemoteError('session/not-found', `session "${request.sessionId}" not found`, { sessionId: request.sessionId })
+      }
+      throw new RemoteError('gateway/internal', `compacted reset source unavailable: ${String(error)}`, {})
+    }
+    using source = observed
+    if (isSessionRunning(this.ctx, request.sessionId)) {
+      throw new RemoteError('session/running', 'session is running; wait for the current turn before resetting', { sessionId: request.sessionId })
+    }
+    // The Agent interface is minimal on purpose; the resolved instance carries
+    // the Agent-scoped Session the seed is read from.
+    const agent = await this.resolveAgent(request.sessionId) as Agent & { session: Session }
+    // Reset compacts by seeding: the surface's compact-checkpoint (written by
+    // automatic compaction) is kept whole, and older turns are reduced below.
+    // No `/compact` call: with no context pressure it retains nothing and would
+    // swallow the turns this seed exists to keep.
+    const sourceEvents = await source.data.readEvents()
+    const checkpoint = sourceEvents.some(
+      event => event.type === 'user/message'
+        && (event.data.source as { kind: string }).kind === 'compact-checkpoint',
+    )
+    const seed = buildCompactedSeed(sourceEvents, agent.session.surface.nodes)
+    const cwd = this.forkChildCwd(request.cwd, source.header.cwd)
+    let workspace: Workspace | undefined
+    try {
+      workspace = request.cwd === undefined ? await this.forkWorkspace(source.header) : this.forkWorkspaceAt(cwd)
+    } catch {
+      throw new RemoteError('gateway/internal', 'failed to resolve the compacted reset workspace', {})
+    }
+    const childId = brandString<SessionId>(`session-${randomUUID()}`)
+    const composition = await this.agents.composeAgent(this.agents.presetForObservation(source))
+    const { provider, model } = this.ctx.agentDefaultModel.currentSelection()
+    try {
+      await this.ctx.agents.create({
+        sessionId: childId,
+        seed,
+        inheritedEventCount: SessionLogOffset(Math.max(0, seed.length - 1)),
+        meta: {
+          ...(cwd === undefined ? {} : { cwd }),
+          isSeeded: true,
+          ...(composition.agentPreset === undefined ? {} : { agentPreset: composition.agentPreset }),
+        },
+        agentOptions: { provider, model },
+        setup: composition.setup,
+      })
+    } catch (error) {
+      throw new RemoteError('gateway/internal', `failed to create the compacted session: ${String(error)}`, {})
+    }
+    if (workspace !== undefined) {
+      try {
+        await workspace.attachSession(childId)
+      } catch {
+        throw new RemoteError('session/workspace-attach-failed', `session "${childId}" was created but could not attach to workspace "${workspace.id}"`, { sessionId: childId, workspaceId: workspace.id })
+      }
+    }
+    return { sessionId: childId, compacted: checkpoint }
+  }
+
+  /**
+   * Commit one injected batch and let the Agent act on it.
+   *
+   * The batch is written by `Agent.injectBatch` in a single append, so it is
+   * one contiguous seq run and either lands whole or not at all. Injection is
+   * accepted while the Agent is idle and while it runs: the driver opens a turn
+   * in the first case and takes one more step in the second.
+   * @param request - Session identity, idempotency key, and the ordered batch.
+   * @returns committed seqs in batch order and whether the Agent acts unprompted.
+   */
+  async inject(request: SessionInjectRequest): Promise<SessionInjectValue> {
+    const prior = this.injectReceipts.get(request.requestId)
+    if (prior !== undefined) return prior
+    if (request.messages.length === 0) {
+      throw new RemoteError('gateway/bad-request', 'an injected batch needs at least one message', {})
+    }
+    for (const message of request.messages) {
+      const blank = message.kind === 'tool-call' ? message.arguments.trim() === '' : message.text.trim() === ''
+      if (blank) {
+        throw new RemoteError('gateway/bad-request', `injected ${message.kind} message has no ${message.kind === 'tool-call' ? 'arguments' : 'text'}`, {})
+      }
+    }
+    const agent = await this.resolveAgent(request.sessionId)
+    // Batch injection is an optional driver capability; say so instead of
+    // throwing a TypeError when a foreign driver is attached.
+    if (agent.injectBatch === undefined) {
+      throw new RemoteError(
+        'session/inject-unavailable',
+        `session "${request.sessionId}" is driven by an Agent without batch injection`,
+        { sessionId: request.sessionId },
+      )
+    }
+    let committed
+    try {
+      // The wire carries plain numbers; the driver addresses commits by branded seq.
+      committed = agent.injectBatch(request.messages.map(message => message.kind === 'tool-result'
+        ? { ...message, call: SessionSeq(message.call) }
+        : message))
+    } catch (error: unknown) {
+      if (remoteErrorOf(error) !== undefined) throw error
+      throw new RemoteError(
+        'session/inject-failed',
+        `injected batch was not committed: ${String(error)}`,
+        { sessionId: request.sessionId },
+      )
+    }
+    const value: SessionInjectValue = {
+      seqs: [...committed.seqs],
+      callSeqs: [...committed.callSeqs],
+      resultSeqs: [...committed.resultSeqs],
+      started: committed.started,
+    }
+    this.injectReceipts.set(request.requestId, value)
+    return value
+  }
+
+  /**
+   * Commit one batch of changes to already-produced messages, then let the Agent
+   * act on the edited history.
+   *
+   * The batch is one log append, so a rejected change leaves no residue. Each
+   * change keeps its target's surface seq: an edit rewrites the message the node
+   * derives, and a removal makes that node derive nothing, which is what lets a
+   * client key rows by seq across an edit.
+   *
+   * `wake: false` is the withdrawal shape: the caller changes history without
+   * asking the model to answer the remainder, which is why it is not the
+   * default.
+   * @param request - session, idempotency key, the ordered changes, and whether
+   *   an idle Agent acts on them.
+   * @returns the committed record seq and whether the Agent will act on it.
+   */
+  async edit(request: SessionEditRequest): Promise<SessionEditValue> {
+    const prior = this.editReceipts.get(request.requestId)
+    if (prior !== undefined) return prior
+    if (request.edits.length === 0) {
+      throw new RemoteError('gateway/bad-request', 'an edit batch needs at least one change', {})
+    }
+    const seen = new Set<number>()
+    for (const change of request.edits) {
+      if (seen.has(change.seq)) {
+        throw new RemoteError('gateway/bad-request', `edit names seq ${change.seq} twice`, {})
+      }
+      seen.add(change.seq)
+      if (!('deleted' in change) && change.text.trim() === '') {
+        throw new RemoteError('gateway/bad-request', `edit of seq ${change.seq} has no text`, {})
+      }
+    }
+    const agent = await this.resolveAgent(request.sessionId)
+    const editBatch = agent.editBatch?.bind(agent)
+    if (editBatch === undefined) {
+      throw new RemoteError(
+        'session/edit-unavailable',
+        `session "${request.sessionId}" is driven by an Agent without history editing`,
+        { sessionId: request.sessionId },
+      )
+    }
+    let committed
+    try {
+      committed = editBatch(
+        request.edits.map(change => ({ ...change, seq: SessionSeq(change.seq) })),
+        { wake: request.wake !== false },
+      )
+    } catch (error: unknown) {
+      if (remoteErrorOf(error) !== undefined) throw error
+      throw new RemoteError('session/edit-failed', `edits were not committed: ${String(error)}`, { sessionId: request.sessionId })
+    }
+    const value: SessionEditValue = { seq: Number(committed.seq), started: committed.started }
+    this.editReceipts.set(request.requestId, value)
+    return value
   }
 
   /**
@@ -334,7 +633,8 @@ export class SessionCommandController {
         })
       } catch (error: unknown) {
         if (remoteErrorOf(error) !== undefined) throw error
-        throw new RemoteError('session/agent-busy', 'generation continuation was not accepted', { reason: String(error) })
+        const reason = String(error)
+        throw new RemoteError('session/agent-busy', `generation continuation was not accepted: ${reason}`, { reason })
       }
     }
     const admission = resolvePromptFileReceipts(
@@ -379,7 +679,8 @@ export class SessionCommandController {
         if (error instanceof AttachmentError) {
           throw new RemoteError('session/attachment-invalid', error.message, { reason: error.code })
         }
-        throw new RemoteError('session/agent-busy', 'prompt rejected', { reason: String(error) })
+        const reason = String(error)
+        throw new RemoteError('session/agent-busy', `prompt rejected: ${reason}`, { reason })
       }
       return { accepted: true }
     }
@@ -472,9 +773,10 @@ export class SessionCommandController {
       agent = found.agent
     }
     if (hasApiSessionSubagentOwner(agent.session)) {
-      const identity = this.ctx.sessionProjections
-        .snapshot(agent.session, ['subagent'])
-        .values.subagent
+      const snapshot = this.ctx.sessionProjections.getProjections(agent.session, ['subagent'])
+      // A stopped subagent unit fails the ownership check as its own fold did.
+      if ('error' in snapshot) throw snapshot.error
+      const identity = snapshot.values.subagent
       if (identity?.mode !== 'continuable'
         || !agent.session.isOwnSeq(identity.seq)) {
         throw apiSessionSubagentOwnershipError(request.sessionId)
@@ -539,6 +841,40 @@ export class SessionCommandController {
     return { accepted: true }
   }
 
+  /**
+   * Suspend one live ordinary Agent without dropping pending inbox work.
+   * @param request - Session whose active turn is paused.
+   * @returns acknowledgement that the pause was admitted.
+   */
+  pause(request: SessionPauseRequest): SessionPauseValue {
+    const agent = this.ctx.agents.get(request.sessionId)
+    if (agent === undefined) {
+      throw new RemoteError('session/not-found', `session "${request.sessionId}" not found (not attached)`, { sessionId: request.sessionId })
+    }
+    if (!agent.pause()) {
+      throw new RemoteError('session/not-running', `session "${request.sessionId}" has no live turn to pause`, { sessionId: request.sessionId })
+    }
+    return { accepted: true }
+  }
+
+  /**
+   * Continue one paused ordinary Agent without admitting a new message.
+   * @param request - Session whose paused turn is continued.
+   * @returns acknowledgement that the continuation started.
+   */
+  async unpause(request: SessionUnpauseRequest): Promise<SessionUnpauseValue> {
+    // Resolving may open the stored session, which is what makes Continue work
+    // after a daemon restart: the pause is read back from the log tail.
+    const agent = await this.resolveAgent(request.sessionId)
+    // Continue may race the pause that is still unwinding its stream; wait for
+    // the turn boundary before opening the continuation.
+    await agent.whenIdle()
+    if (!agent.resumePaused()) {
+      throw new RemoteError('session/not-paused', `session "${request.sessionId}" is not paused`, { sessionId: request.sessionId })
+    }
+    return { accepted: true }
+  }
+
   private async resolveAgent(sessionId: SessionId): Promise<Agent> {
     const found = await this.agents.resolveAgent(sessionId)
     if ('error' in found) throw found.error
@@ -566,10 +902,37 @@ export class SessionCommandController {
     throw new RemoteError('gateway/internal', `failed to create session: ${String(error)}`, {})
   }
 
+  /**
+   * Resolve the child working directory. An explicit cwd must be a non-empty
+   * fully qualified path; omission copies the source header cwd.
+   * @param requested - optional child cwd from the fork request.
+   * @param sourceCwd - source Session header cwd.
+   * @returns the cwd written on the child header, when any.
+   */
+  private forkChildCwd(requested: string | undefined, sourceCwd: string | undefined): string | undefined {
+    if (requested === undefined) return sourceCwd
+    const cwd = requested.trim()
+    if (cwd === '' || !isAbsoluteWorkspacePath(cwd)) {
+      throw new RemoteError('gateway/bad-request', 'fork cwd must be a fully qualified directory', {})
+    }
+    return cwd
+  }
+
+  /**
+   * Attach the registered Workspace whose path is the requested child cwd.
+   * @param cwd - child working directory, when the request named one.
+   * @returns the matching Workspace, or undefined when none is registered there.
+   */
+  private forkWorkspaceAt(cwd: string | undefined): Workspace | undefined {
+    if (cwd === undefined) return undefined
+    return this.ctx.workspaceRegistry.list().find(workspace => workspace.path === cwd)
+  }
+
   private async forkWorkspace(source: SessionHeader): Promise<Workspace | undefined> {
     const workspaces = this.ctx.workspaceRegistry.list()
     const direct = workspaces.find(workspace => workspace.sessionIds.includes(source.id))
-    if (direct !== undefined || source.origin !== 'subagent') return direct
+    // A subagent or side child that is not attached itself belongs with its creator's Workspace.
+    if (direct !== undefined || source.parentSession === undefined) return direct
     const lineage = await this.ctx.sessionQuery.traceSession(source.id)
     for (const ancestor of lineage.ancestors) {
       const workspace = workspaces.find(candidate => candidate.sessionIds.includes(ancestor.header.id))

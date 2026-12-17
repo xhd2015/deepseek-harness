@@ -1,21 +1,13 @@
 /**
- * Commander adapter for the `dsh` command line.
- *
- * The launcher parses only what it owns — which profile to boot, which extra
- * patch overlays to apply, and the config dumps — and hands **everything after
- * its own flags** to the booted tree verbatim, where injected app plugins parse
- * their own flag families and print their own `--help` (see
- * `@deepseek-ai/dsh-cmdline`). Launcher flags therefore come first: the first
- * token this parser does not recognize starts the inner arguments, so
- * `dsh --profile tui --resume abc` boots the tui profile with `--resume abc`,
- * and `dsh --profile web -h` prints the web app's help, not this one's.
- *
- * `dsh <name>` abbreviates `dsh --profile <name>`; `plugin` manages a profile's
- * plugin dependencies by forwarding to pnpm.
+ * Parses launcher flags only up to the first unrecognized token. Forward the remainder verbatim so the
+ * selected app owns its flags, help text and parse errors.
+ * @see [App arguments](../README.md#app-arguments)
  * @module @deepseek-ai/dsh/args
  */
 
 import { Command, CommanderError, InvalidArgumentError } from 'commander'
+import { parseModelListingDynamicSpec } from './model-listing-dynamic.ts'
+import type { ModelListingDynamicSpec } from './model-listing-dynamic.ts'
 
 /** Boot a named profile and hand it the invocation's inner arguments. */
 interface ProfileInvocation {
@@ -25,6 +17,8 @@ interface ProfileInvocation {
   fromDefaultProfile?: string | undefined
   /** Extra patch-list overlays applied after the profile's own layer, in argv order. */
   patches: string[]
+  /** `--model-listing-dynamic` shells, in argv order. */
+  modelListingDynamic: ModelListingDynamicSpec[]
   /** Everything after the launcher's own flags, verbatim, for injected app plugins. */
   args: string[]
 }
@@ -57,12 +51,23 @@ interface PluginInvocation {
   args: string[]
 }
 
-/** The resolved `dsh` invocation. Help, version, and errors exit inside {@link parseDshArgs}. */
-export type DshInvocation = ProfileInvocation | DumpConfigInvocation | DumpConfigSchemaInvocation | PluginInvocation
+/**
+ * {@link parseDshArgs} has already printed help, the version, or usage
+ * diagnostics. The caller sets `process.exitCode` and returns so Node drains
+ * V8 background tasks instead of blocking in `process.exit`.
+ */
+interface ExitInvocation {
+  mode: 'exit'
+  exitCode: number
+}
+
+/** The resolved `dsh` invocation. */
+export type DshInvocation = ProfileInvocation | DumpConfigInvocation | DumpConfigSchemaInvocation | PluginInvocation | ExitInvocation
 
 /** Launcher flags for profile boot and configuration dumps. */
 interface BootOptions {
   patch?: string[]
+  modelListingDynamic?: string[]
   dumpConfig?: boolean
   dumpDefaultConfig?: boolean
   dumpConfigSchema?: boolean
@@ -94,6 +99,8 @@ Examples:
                                             recreate rescue from the shipped web template, then boot it
   dsh headless "run the tests"              answer one task, print the result, and exit
   dsh tui --patch ./extra.yml               boot a custom profile with one extra overlay
+  dsh web --model-listing-dynamic llm-proxy=http://127.0.0.1:8890,groupByProviders=true
+                                            discover providers and models from a gateway listing
   dsh tui --resume <session>                arguments after the launcher flags reach the app
   dsh web --help                            the web app's own flags and help
   dsh plugin --profile tui add <package>    install a plugin into the tui profile
@@ -111,10 +118,26 @@ Examples:
 function resolveBoot(program: Command, profile: string, options: BootOptions, args: string[]): DshInvocation {
   const patches = options.patch ?? []
   if (patches.includes('')) program.error('error: --patch needs a path')
+  const modelListingDynamic: ModelListingDynamicSpec[] = []
+  const seenListingIds = new Set<string>()
+  for (const token of options.modelListingDynamic ?? []) {
+    if (token === '') program.error('error: --model-listing-dynamic needs id=url')
+    let spec: ModelListingDynamicSpec
+    try {
+      spec = parseModelListingDynamicSpec(token)
+    } catch (error) {
+      program.error(`error: --model-listing-dynamic ${error instanceof Error ? error.message : String(error)}`)
+    }
+    if (seenListingIds.has(spec.id)) {
+      program.error(`error: --model-listing-dynamic duplicate id ${JSON.stringify(spec.id)}`)
+    }
+    seenListingIds.add(spec.id)
+    modelListingDynamic.push(spec)
+  }
   if (options.fromDefaultProfile === '') program.error('error: --from-default-profile needs a name')
   const dumps = [options.dumpConfig, options.dumpDefaultConfig, options.dumpConfigSchema].filter(Boolean)
   if (dumps.length === 0) {
-    return { mode: 'profile', profile, fromDefaultProfile: options.fromDefaultProfile, patches, args }
+    return { mode: 'profile', profile, fromDefaultProfile: options.fromDefaultProfile, patches, modelListingDynamic, args }
   }
   if (dumps.length > 1) {
     program.error('error: --dump-config, --dump-default-config, and --dump-config-schema are mutually exclusive')
@@ -136,8 +159,8 @@ function resolveBoot(program: Command, profile: string, options: BootOptions, ar
 }
 
 /**
- * Resolve argv into one invocation, or print and exit for help, version, or an
- * error.
+ * Resolve argv into one invocation; help, version, and usage errors are printed
+ * before returning an `exit` invocation with the intended status code.
  * @param argv - arguments after the Node binary and script.
  * @param version - version string printed by `--version`.
  * @param manageDesktopProfile - permit Desktop's installed carrier to manage its reserved profile's plugins.
@@ -168,6 +191,11 @@ export function parseDshArgs(argv: readonly string[], version: string, manageDes
     .option('--profile <name>', 'the profile under $DSH_HOME/profiles to boot', selectProfile)
     .option('--from-default-profile <name>', 'replace a custom profile with a fresh copy of a shipped profile template')
     .option('--patch <path>', 'extra patch-list overlay applied after the profile layer (repeatable)', collect)
+    .option(
+      '--model-listing-dynamic <id=url>',
+      'discover providers and models from GET {url}/v1/models (repeatable; optional ,groupByProviders=true|false and ,keyEnv=ENV)',
+      collect,
+    )
     .option('--dump-config', 'print the composed profile tree and exit')
     .option('--dump-config-schema', 'print JSON Schema for profile entries and patches without mounting')
     .option('--dump-default-config', 'print the profile tree without its user layer or --patch overlays and exit')
@@ -208,7 +236,12 @@ export function parseDshArgs(argv: readonly string[], version: string, manageDes
       : argv
     program.parse(expanded, { from: 'user' })
   } catch (error) {
-    return process.exit(error instanceof CommanderError ? error.exitCode : 1)
+    // `.exitOverride()` throws `CommanderError` after writing `--version`, `--help`,
+    // or usage diagnostics. Returning lets Node service foreground V8 GC requests
+    // from background compiler threads instead of deadlocking in `process.exit`.
+    /* v8 ignore next -- exitOverride turns every Commander exit into CommanderError */
+    if (!(error instanceof CommanderError)) throw error
+    return { mode: 'exit', exitCode: error.exitCode }
   }
   /* v8 ignore next -- an action resolves or Commander throws */
   if (resolved === undefined) throw new Error('dsh: no invocation resolved')

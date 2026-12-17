@@ -9,6 +9,7 @@ function fakePanels(): PanelActions {
     retainMainPanels: vi.fn(),
     setSidebar: vi.fn(),
     toggleSidebar: vi.fn(),
+    collapseSidebar: vi.fn(),
     setViewportWidth: vi.fn(),
     setRightbar: vi.fn(),
     openRightbar: vi.fn(),
@@ -21,15 +22,15 @@ describe('LayoutController', () => {
     const panels = fakePanels()
     const service = new LayoutController(panels, () => true, createSnapshotStore({ activePanelId: null }))
 
-    service.openRightbar(true, false)
-    service.openRightbar(true, true)
-    service.openRightbar(false, true)
-    service.closeRightbar()
+    service.openRightbar(true, false, false)
+    service.openRightbar(true, true, false)
+    service.openRightbar(false, true, true)
+    service.closeRightbar(true)
 
-    expect(panels.openRightbar).toHaveBeenNthCalledWith(1, true, false)
-    expect(panels.openRightbar).toHaveBeenNthCalledWith(2, true, true)
-    expect(panels.openRightbar).toHaveBeenNthCalledWith(3, false, true)
-    expect(panels.closeRightbar).toHaveBeenCalledTimes(1)
+    expect(panels.openRightbar).toHaveBeenNthCalledWith(1, true, false, false)
+    expect(panels.openRightbar).toHaveBeenNthCalledWith(2, true, true, false)
+    expect(panels.openRightbar).toHaveBeenNthCalledWith(3, false, true, true)
+    expect(panels.closeRightbar).toHaveBeenCalledExactlyOnceWith(true)
     // The drag width stays the frame's own business, never the caller's.
     expect(panels.setRightbar).not.toHaveBeenCalled()
   })
@@ -41,6 +42,17 @@ describe('LayoutController', () => {
     service.toggleSidebar()
 
     expect(panels.toggleSidebar).toHaveBeenCalledTimes(1)
+    expect(panels.setSidebar).not.toHaveBeenCalled()
+  })
+
+  it('forwards a collapse request without flipping an open sidebar closed', () => {
+    const panels = fakePanels()
+    const service = new LayoutController(panels, () => true, createSnapshotStore({ activePanelId: null }))
+
+    service.collapseSidebar()
+
+    expect(panels.collapseSidebar).toHaveBeenCalledTimes(1)
+    expect(panels.toggleSidebar).not.toHaveBeenCalled()
     expect(panels.setSidebar).not.toHaveBeenCalled()
   })
 

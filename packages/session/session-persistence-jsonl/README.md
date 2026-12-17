@@ -29,12 +29,12 @@ Mount this backend when a composition needs durable sessions backed by per-sessi
 
 ### When to choose it
 
-Choose this backend when consumers benefit from one artifact per session — navigation, external tooling, or a raw line-readable log. It is the sole first-party Session-persistence provider. The backend keeps sessions under a deployment-controlled root: project-local, shared, temporary, or centralized.
+Choose this backend when consumers benefit from one artifact per session — navigation, external tooling, or a raw line-readable log. Shipped profiles use this provider by default. The [SQLite provider](../session-persistence-sqlite/README.md) is a separate plugin that imports existing JSONL history on first open. The backend keeps sessions under a deployment-controlled root: project-local, shared, temporary, or centralized.
 
 ### Minimal configuration
 
 ```yaml
-- name: '@deepseek-ai/dsh-session'
+- name: '@deepseek-ai/dsh-session-store'
 - name: '@deepseek-ai/dsh-session-persistence-jsonl'
   config:
     root: /absolute/path/to/session-logs
@@ -47,6 +47,8 @@ Choose this backend when consumers benefit from one artifact per session — nav
 | `root` | required | Root directory for all session files |
 | `compression` | `'zstd'` | Physical encoding: `'zstd'` checksummed frames, or `'none'` newline-delimited UTF-8 text |
 | `listConcurrency` | `3` | Maximum directory, header, and stat reads in flight, shared by every concurrent listing of this backend |
+
+JSONL fork creation waits for a local parent writer to store its accepted events, joining a close in progress or draining and flushing an open writer, then reads the parent's stored log and writes its first `endSeq` events followed by the continuation into the child's file before returning its writer. A drain failure, a missing parent, a parent whose log cannot be read, and a prefix beyond the parent's stored event count each reject creation and leave no child. Flushing an open parent that this process created and has not materialized stores its header. Read opens wait for an in-progress local writer close to finish draining before reading that Session's history; a failed drain stops the open.
 
 Live-event write batching is not configuration: the batching window is the seam's internal scheduling policy inside each write handle.
 

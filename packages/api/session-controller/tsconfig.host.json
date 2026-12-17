@@ -9,12 +9,15 @@
     "src/index.ts",
     "src/types.ts",
     "src/remote-events.ts",
+    "src/session-resource.ts",
     "src/agent.ts",
     "src/assistant-stream.ts",
     "src/catalog.ts",
     "src/commands.ts",
+    "src/compacted-seed.ts",
+    "src/fork-cut.ts",
     "src/control.ts",
-    "src/file-references.ts",
+    "src/drafts.ts",
     "src/history.ts",
     "src/history/controller.ts",
     "src/history/listener.ts",
@@ -29,6 +32,9 @@
     "src/continuation.ts"
   ],
   "references": [
+    {
+      "path": "../../compaction/compaction/tsconfig.host.json"
+    },
     {
       "path": "../gateway/tsconfig.host.json"
     },
@@ -54,7 +60,10 @@
       "path": "../../core/session"
     },
     {
-      "path": "../../context/file-reference"
+      "path": "../../core/session-data"
+    },
+    {
+      "path": "../../core/session-store"
     },
     {
       "path": "../../attachment/attachment"
@@ -81,9 +90,6 @@
       "path": "../../util/deque"
     },
     {
-      "path": "../../util/native-command"
-    },
-    {
       "path": "../../preset/agent-preset-registry"
     },
     {
@@ -91,9 +97,6 @@
     },
     {
       "path": "../../session/session-projection"
-    },
-    {
-      "path": "../../session/session-projection-cache"
     },
     {
       "path": "../../session/session-title"
@@ -105,6 +108,9 @@
       "path": "../../skill/skill"
     },
     {
+      "path": "../../storage/storage-domain"
+    },
+    {
       "path": "../../subagent/subagent"
     },
     {
@@ -112,6 +118,9 @@
     },
     {
       "path": "../../util/values"
+    },
+    {
+      "path": "../../util/workspace-path"
     },
     {
       "path": "../../typert/protocol"

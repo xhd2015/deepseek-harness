@@ -1,6 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {
-  AssistantBlock, AssistantMessageNode, ConversationLocation, ConversationMatch,
+  AssistantBlock, ConversationLocation, ConversationMatch,
   ConversationNodeContext, ConversationNodeDefinition,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { StreamChunk } from '@deepseek-ai/dsh-llm'
@@ -9,7 +9,7 @@ import type { SessionEvent } from '@deepseek-ai/dsh-session/types'
 import type { AssistantChatData } from '../contract/chat-nodes.ts'
 import { CHAT_SYNTHETIC_SEQ_OFFSETS, chatNode } from './common.ts'
 import {
-  emptyAssistantBlock, isTokenDelta, toAssistantBlock, toAssistantBlocks,
+  emptyAssistantBlock, replayBlocksFromSource, toAssistantBlock, toAssistantBlocks,
 } from './event-projection.ts'
 
 declare module '../contract/chat-nodes.ts' {
@@ -35,7 +35,6 @@ interface AssistantState {
   readonly visibleBlocks: number
   readonly firstVisibleSeq: number | undefined
   readonly firstVisibleTime: number | undefined
-  readonly firstTokenTime: number | undefined
   readonly final: ConversationMatch | undefined
   readonly usage: unknown
 }
@@ -49,7 +48,6 @@ function initialState(turn: number, step: number): AssistantState {
     visibleBlocks: 0,
     firstVisibleSeq: undefined,
     firstVisibleTime: undefined,
-    firstTokenTime: undefined,
     final: undefined,
     usage: undefined,
   }
@@ -61,7 +59,10 @@ function compactBlocks(blocks: readonly (AssistantBlock | undefined)[]): Assista
 
 function blockIsVisible(block: AssistantBlock | undefined): boolean {
   if (block === undefined || block.kind === 'tool-call') return false
-  if (block.kind === 'text' || block.kind === 'reasoning') return block.text.trim() !== ''
+  if (block.kind === 'text') return block.text.trim() !== ''
+  if (block.kind === 'reasoning') {
+    return block.encrypted === true || block.opaque === true || block.text.trim() !== ''
+  }
   return true
 }
 
@@ -76,13 +77,6 @@ function hasInterruptionEvidence(blocks: readonly AssistantBlock[]): boolean {
   })
 }
 
-function resetForRetry(state: AssistantState): AssistantState {
-  return {
-    ...initialState(state.turn, state.step),
-    firstTokenTime: state.firstTokenTime,
-  }
-}
-
 function updateChunk(
   state: AssistantState,
   chunk: StreamChunk,
@@ -92,8 +86,7 @@ function updateChunk(
   if (chunk.type === 'tool-call-delta') {
     const previous = state.blocks[chunk.index]
     if (previous?.kind === 'tool-call' && previous.callId !== ''
-      && (chunk.name === undefined || chunk.name === previous.name)
-      && (state.firstTokenTime !== undefined || !isTokenDelta(chunk))) return state
+      && (chunk.name === undefined || chunk.name === previous.name)) return state
   }
   const blocks = [...state.blocks]
   let changedIndex = -1
@@ -155,7 +148,6 @@ function updateChunk(
     next[changedIndex] = nextVisible
     visibleByIndex = next
   }
-  const firstToken = isTokenDelta(chunk)
   return {
     ...state,
     blocks,
@@ -164,10 +156,20 @@ function updateChunk(
     ...visibleBlocks > 0 && state.firstVisibleSeq === undefined
       ? { firstVisibleSeq: seq, firstVisibleTime: time }
       : {},
-    ...firstToken && state.firstTokenTime === undefined
-      ? { firstTokenTime: time }
-      : {},
   }
+}
+
+/**
+ * Project one settled assistant message, including the replay blocks it stored
+ * beside the content so an encrypted-only reasoning block is recognized.
+ * @param event - settled assistant message event.
+ * @returns Chat blocks in source order.
+ */
+function settledBlocks(event: SessionEvent<'assistant/message'>): AssistantBlock[] {
+  return toAssistantBlocks(
+    event.data.message.content,
+    replayBlocksFromSource(event.data.message.source),
+  )
 }
 
 function settleMessage(
@@ -175,7 +177,7 @@ function settleMessage(
   match: ConversationMatch,
   event: SessionEvent<'assistant/message'>,
 ): AssistantState {
-  const blocks = toAssistantBlocks(event.data.message.content)
+  const blocks = settledBlocks(event)
   const visibleByIndex = blocks.map(blockIsVisible)
   return {
     ...state,
@@ -201,7 +203,7 @@ function closedBoundary(location: ConversationLocation): { seq: number; time: nu
 function finalNode(
   state: AssistantState,
   context: ConversationNodeContext<AssistantState>,
-): AssistantMessageNode | undefined {
+): AssistantChatData['finalNode'] {
   const final = state.final
   if (final?.event.type === 'assistant/message') {
     const event = final.event
@@ -212,13 +214,8 @@ function finalNode(
       time: event.time,
       turn: state.turn,
       step: state.step,
-      blocks: toAssistantBlocks(event.data.message.content),
+      blocks: settledBlocks(event),
       usage: event.data.usage,
-      timing: {
-        stepStartTime: context.start?.event.time ?? null,
-        firstTokenTime: state.firstTokenTime ?? null,
-        completedTime: event.time,
-      },
       ...event.data.interrupted === true ? { interrupted: true } : {},
     }
   }
@@ -252,44 +249,26 @@ function fallbackState(context: ConversationNodeContext<AssistantState>): Assist
       continue
     }
     if (match.event.type === 'llm/retry' && state !== undefined) {
-      state = resetForRetry(state)
+      state = initialState(state.turn, state.step)
     }
   }
   return state
 }
 
-interface AssistantProjection {
-  readonly data: AssistantChatData
-  readonly anchorSeq: number
-  readonly visible: boolean
-  readonly settled: AssistantMessageNode | undefined
-}
-
-function projectAssistant(context: ConversationNodeContext<AssistantState>): AssistantProjection | undefined {
+function projectAssistant(context: ConversationNodeContext<AssistantState>): AssistantChatData | undefined {
   const state = context.state ?? fallbackState(context)
   if (state === undefined) return undefined
   const settled = finalNode(state, context)
-  const blocks = settled?.blocks ?? compactBlocks(state.blocks)
-  const visible = settled === undefined ? state.visibleBlocks > 0 : hasVisibleContent(blocks)
-  const status = settled?.interrupted === true
-    ? 'interrupted'
-    : settled === undefined ? 'running' : 'settled'
-  const anchorSeq = (settled?.interrupted === true ? settled.seq : state.firstVisibleSeq ?? settled?.seq)
-    ?? context.matches[0]?.event.seq ?? 0
-  const time = settled?.time ?? state.firstVisibleTime ?? context.matches[0]?.event.time ?? 0
+  let status: AssistantChatData['status'] = 'running'
+  if (settled !== undefined) status = settled.interrupted === true ? 'interrupted' : 'settled'
   return {
-    anchorSeq,
-    visible,
-    settled,
-    data: {
-      status,
-      turn: state.turn,
-      step: state.step,
-      blocks,
-      time,
-      ...state.usage === undefined ? {} : { usage: state.usage },
-      ...settled === undefined ? {} : { finalNode: settled },
-    },
+    status,
+    turn: state.turn,
+    step: state.step,
+    blocks: settled?.blocks ?? compactBlocks(state.blocks),
+    time: settled?.time ?? state.firstVisibleTime ?? context.matches[0]?.event.time ?? 0,
+    ...state.usage === undefined ? {} : { usage: state.usage },
+    ...settled === undefined ? {} : { finalNode: settled },
   }
 }
 
@@ -325,7 +304,7 @@ export const assistantDefinition: ConversationNodeDefinition<AssistantState> = {
     }
     if (match.event.type === 'assistant/message') return settleMessage(context.state, match, match.event)
     if (match.event.type === 'llm/retry') {
-      return resetForRetry(context.state)
+      return initialState(context.state.turn, context.state.step)
     }
     return context.state
   },
@@ -341,10 +320,10 @@ export const assistantDefinition: ConversationNodeDefinition<AssistantState> = {
     if (projected === undefined) return null
     return {
       kind: 'step',
-      turn: projected.data.turn,
-      step: projected.data.step,
+      turn: projected.turn,
+      step: projected.step,
       key: 'assistant-step',
-      value: projected.data,
+      value: projected,
     }
   },
   buildViewNode: (context) => {

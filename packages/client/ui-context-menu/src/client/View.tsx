@@ -1,7 +1,8 @@
 /** Shared Web renderer for Client menu contributions. */
-import { Menu, Toast } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { InjectFace, PropsStore, PropsRenderSlots, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import { useCallback } from 'react'
+import { Menu, Toast } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { InjectFace, PropsStore, PropsRenderSlots, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { Shortcuts, ShortcutCatalogEntry } from '@deepseek-ai/dsh-client-shortcuts/client'
 import type { createMenuStore } from './store.ts'
 import type { MenuActionView } from './types.ts'
@@ -23,6 +24,7 @@ export function menuEntries(
       ...(shortcut === undefined ? {} : { shortcut }),
       ...(action.disabled === undefined ? {} : { disabled: action.disabled }),
       ...(action.danger === undefined ? {} : { danger: action.danger }),
+      ...(action.checked === undefined ? {} : { checked: action.checked }),
       ...(action.icon === undefined ? {} : {
         icon: renderSlot('contextMenu.icon', { icon: action.icon }, { entryKey: action.icon.key }),
       }),
@@ -46,6 +48,7 @@ type Props = PropsStore<ReturnType<typeof createMenuStore>>
 export function MenuOverlay({ useStore, actions, renderSlot, close, select, returnFocus, useCatalog, t }: Props) {
   const catalog = useCatalog(value => value)
   const { target, point, items, notice, occurrence, closing, replacing } = useStore(s => s)
+  const dismissNotice = useCallback(() => { actions.notify(null) }, [actions])
   return <>
     <Menu key={occurrence} open={target !== null} anchor={null} portal autoFocus contextual returnFocus={returnFocus}
       submenuBackLabel={t('back')} isExternalTrigger={isContextMenuTrigger}
@@ -57,6 +60,6 @@ export function MenuOverlay({ useStore, actions, renderSlot, close, select, retu
     </Menu>
     {notice !== null && <Toast key={notice.id} text={notice.text}
       {...notice.action === undefined ? {} : { actions: [notice.action] }}
-      {...notice.success ? { tone: 'success' as const } : {}} onDone={() => { actions.notify(null) }} />}
+      {...notice.success ? { tone: 'success' as const } : {}} onDone={dismissNotice} />}
   </>
 }

@@ -108,7 +108,7 @@ export interface ISession {
    */
   readAttachment(
     attachment: ImageAttachmentRef,
-  ): Promise<RemoteResult<{ attachment: ImageAttachmentRef; data: Uint8Array }>>
+  ): Promise<RemoteResult<{ attachment: ImageAttachmentRef; data: Uint8Array<ArrayBuffer> }>>
   /**
    * Apply one edit, remove, or Steer action to a still-pending queue occurrence.
    * @param itemId - agent-owned inbox occurrence identity.
@@ -129,6 +129,14 @@ export interface ISession {
    * @returns the normalized accepted title and its event seq, or the business error.
    */
   rename(title: string): Promise<RemoteResult<{ title: string; seq: SessionSeq }>>
+  /**
+   * Persist the Session-local thinking-cap auto-continue policy and settle the
+   * projection cell from the response so `useProjection` updates without
+   * waiting for the control-stream frame.
+   * @param enabled - whether a later reasoning-only `max-tokens` stop should auto-continue.
+   * @returns the stored policy and its event seq, or the business error.
+   */
+  setThinkingCapAutoContinue(enabled: boolean): Promise<RemoteResult<{ enabled: boolean; seq: SessionSeq }>>
   /**
    * Extend history by at least 50 messages and two Turn starts, including a
    * partial Turn at the window's beginning. Stop at 500 messages or history

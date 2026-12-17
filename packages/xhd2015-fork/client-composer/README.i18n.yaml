@@ -1,0 +1,37 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/xhd2015-fork/client-composer/README.md
+/:
+  en: 0f9fca8471a7eb9f
+  zh: f93f8237a0ad5aa8
+/deepseek-ai-dsh-client-composer:
+  en: 44af62dc8a05ef53
+  zh: 3e8331a5b9750f12
+/deepseek-ai-dsh-client-composer/summary:
+  en: 3d58f4069414294a
+  zh: 308f830b2690ea62
+/deepseek-ai-dsh-client-composer/table-of-contents:
+  en: 85ae920690e09162
+  zh: d9c85894fcfb676b
+/deepseek-ai-dsh-client-composer/table-of-contents/dev-note:
+  en: 1643392290aeac4e
+  zh: 401e51b18a870563
+/deepseek-ai-dsh-client-composer/use-this-package:
+  en: 6bcc041f345491ac
+  zh: 2eb06f64a8256023
+/deepseek-ai-dsh-client-composer/further-exploration:
+  en: cf7eec854221843f
+  zh: 058b2c66eeccf488
+/deepseek-ai-dsh-client-composer/model-experience:
+  en: fa414ef258e97b85
+  zh: 5fa22b96bb88e3e1
+/deepseek-ai-dsh-client-composer/model-experience/kv-cache-effect:
+  en: a3e3cd67f84910d6
+  zh: 0f70e765cccdca6d
+/deepseek-ai-dsh-client-composer/known-limitations-and-deferred-work:
+  en: 66e814da8ae240d3
+  zh: aec7184577c8475f
+/deepseek-ai-dsh-client-composer/known-limitations-and-deferred-work/dev-note:
+  en: 405842071bc5ee64
+  zh: a6293194d940caf7

@@ -1,15 +1,7 @@
 /**
- * Browser-trust fence for WebServer routes and direct Connection admission. Defends the two confused-deputy
- * paths a browser opens against a local HTTP API — DNS rebinding (Host names
- * the attacker's domain while the socket reaches this server) and cross-site
- * requests fired from a malicious page. The Host fence binds every request,
- * browser-looking or not: over plain HTTP a browser attaches neither Origin
- * nor Fetch-Metadata to reads (images and navigations — those headers go only
- * to trustworthy destinations), so an unmarked request may still be a rebound
- * browser read and Host is the one header rebinding cannot forge. Non-browser
- * and remote clients pass the same fence via loopback, the listener's bind IP
- * literal, or a declared `trustedHosts` authority. Binding policy belongs to
- * the webserver config; this fence never establishes identity.
+ * Checks Host even without Origin or Fetch Metadata because plain HTTP browser reads can omit both. This
+ * limits DNS rebinding and cross-site requests. Peer authentication remains separate.
+ * @see [Browser authentication and request trust](../README.md#browser-authentication-and-request-trust)
  */
 
 import { isLoopbackHostname } from './loopback-hostname.ts'
@@ -27,7 +19,14 @@ function header(headers: ConnectionTrustRequest['headers'], name: string): strin
  * @param authority - `host` or `host:port` text.
  * @param scheme - special scheme to parse under; its default port is the one stripped.
  */
-function parseAuthority(authority: string, scheme: 'http:' | 'https:' = 'http:'): URL | undefined {
+/**
+ * Parse one authority (`host` or `host:port`) as an HTTP(S) URL, so callers
+ * match authorities through the same normalization the fence uses.
+ * @param authority - authority text without a scheme.
+ * @param scheme - scheme supplying the default port for a bare host.
+ * @returns the parsed URL, or undefined for a malformed authority.
+ */
+export function parseAuthority(authority: string, scheme: 'http:' | 'https:' = 'http:'): URL | undefined {
   try {
     // http: and https: are WHATWG "special schemes": parsing yields a non-empty hostname or throws.
     return new URL(`${scheme}//${authority}`)
@@ -74,7 +73,14 @@ function canonicalAuthority(entry: string, entryUrl: URL): string {
  * hostname on any port. Both sides compare through WHATWG normalization,
  * so case and a redundant scheme-default port never decide trust.
  */
-function isTrustedAuthority(hostUrl: URL, trustedHosts: readonly string[], protocol: 'http:' | 'https:'): boolean {
+/**
+ * Whether an authority appears in a deployment-declared authority list.
+ * @param hostUrl - parsed request or page authority.
+ * @param trustedHosts - exact `host:port` entries and port-less `host` entries.
+ * @param protocol - scheme supplying the default port for a port-less request authority.
+ * @returns true when some entry matches; a port-less entry matches any port.
+ */
+export function isTrustedAuthority(hostUrl: URL, trustedHosts: readonly string[], protocol: 'http:' | 'https:' = 'http:'): boolean {
   return trustedHosts.some((entry) => {
     const entryUrl = parseAuthority(entry, protocol)
     if (entryUrl === undefined) return false
@@ -114,14 +120,14 @@ function isBindAddressAuthority(hostUrl: URL, bindHost: string | undefined): boo
  * Decide whether one request satisfies the deployment's source policy.
  * @param request - Node HTTP or Fetch request facts (headers).
  * @param trustedHosts - non-loopback authorities this deployment serves: exact `host:port`, or port-less `host` matching any port.
- * @param bindHost - the listener's own bind IP literal, accepted on any port independently of `trustedHosts`.
+ * @param bindHost - the listener's own bind IP literals, each accepted on any port independently of `trustedHosts`.
  * @param protocol - listener protocol for default Host ports; HTTP when no Web carrier is mounted.
- * @returns true when the Host is ours (loopback, the bind address, or trusted) and any attached browser markers are same-origin.
+ * @returns true when the Host is ours (loopback, a bind address, or trusted) and any attached browser markers are same-origin.
  */
 export function isTrustedApiRequest(
   request: ConnectionTrustRequest,
   trustedHosts: readonly string[],
-  bindHost?: string,
+  bindHost?: string | readonly string[],
   protocol: 'http:' | 'https:' = 'http:',
 ): boolean {
   // Host fence (DNS-rebinding defense), applied to every request: the browser
@@ -135,9 +141,10 @@ export function isTrustedApiRequest(
   if (host === undefined) return false
   const hostUrl = parseAuthority(host, protocol)
   if (hostUrl === undefined) return false
+  const bindHosts = bindHost === undefined ? [] : typeof bindHost === 'string' ? [bindHost] : bindHost
   if (!isLoopbackHostname(hostUrl.hostname)
     && !isTrustedAuthority(hostUrl, trustedHosts, protocol)
-    && !isBindAddressAuthority(hostUrl, bindHost)) return false
+    && !bindHosts.some(entry => isBindAddressAuthority(hostUrl, entry))) return false
   // Cross-site fence: modern browsers label the initiator relationship on
   // every fetch; an explicit cross-site marker is refused regardless of Origin.
   if (header(request.headers, 'sec-fetch-site') === 'cross-site') return false
