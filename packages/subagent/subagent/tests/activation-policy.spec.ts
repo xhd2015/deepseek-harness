@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
-import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createTestAgent, mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import SandboxedFileSystem from '@deepseek-ai/dsh-fs-sandbox'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import SandboxPolicyService, { setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy'
@@ -48,9 +48,9 @@ async function setupWalled(script: Script): Promise<{ ctx: Context; parent: Agen
   await ctx.plugin(SandboxedFileSystem, { cwd: workspace })
   await ctx.plugin(ToolFs)
   await ctx.plugin(ApprovalService)
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, {})
   ctx.llm.registerAdapter(['mock'], new MockAdapter(script))
-  const parent = await ctx.agentLoop.create(
+  const parent = await createTestAgent(ctx,
     brandString<SessionId>('parent'),
     { provider: 'mock', model: 'mock' },
     { cwd: workspace },
@@ -66,6 +66,16 @@ function spawnRequest(parent: Agent) {
     signal: new AbortController().signal,
 
   }
+}
+
+function startParentStep(session: Session): void {
+  session.append('turn/start', { turn: 1 })
+  session.append('step/start', { turn: 1, step: 1 })
+}
+
+function finishParentTurn(session: Session): void {
+  session.append('step/end', { turn: 1, step: 1 })
+  session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
 }
 
 function toolResultTexts(agent: Agent): string[] {
@@ -92,10 +102,10 @@ describe('in-process policy inheritance', () => {
       try {
         await run.result
         const child = run.localAgent
-        expect(child.session.snapshotEvents().slice(1, 4)).toMatchObject([
-          { type: 'sandbox/mode', seq: 1, data: { mode: 'danger-full-access', source: 'delegation' } },
-          { type: 'approval/policy', seq: 2, data: { policy: 'never', source: 'delegation' } },
-          { type: 'permission/preset', seq: 3, data: { preset } },
+        expect(child.session.snapshotEvents().slice(2, 5)).toMatchObject([
+          { type: 'sandbox/mode', seq: 2, data: { mode: 'danger-full-access', source: 'delegation' } },
+          { type: 'approval/policy', seq: 3, data: { policy: 'never', source: 'delegation' } },
+          { type: 'permission/preset', seq: 4, data: { preset } },
         ])
       } finally {
         await run.dispose()
@@ -110,14 +120,15 @@ describe('in-process policy inheritance', () => {
     const { ctx, parent } = await setupWalled([textResponse('child done')])
     parent.session.append('permission/preset', { preset: seedPreset })
     setSandboxMode(parent.session, 'danger-full-access')
-    const seed = parent.session.snapshotEvents()
+    startParentStep(parent.session)
     parent.session.append('permission/preset', { preset })
     let currentPreset: 'auto' | 'danger-full-access' = preset
     ctx.provide('permissionPresets', {
       current: (session: Session) => session === parent.session ? currentPreset : 'custom',
     } as never)
 
-    const starting = startPreparedActivation(spawnRequest(parent), { seed })
+    const starting = startPreparedActivation(spawnRequest(parent), { inheritsParentContext: true })
+    finishParentTurn(parent.session)
     currentPreset = seedPreset
     parent.session.append('permission/preset', { preset: seedPreset })
     const run = await starting
@@ -154,9 +165,9 @@ describe('in-process policy inheritance', () => {
       await expect(readFile(blocked, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
       expect(toolResultTexts(child).join('\n')).toContain(READ_ONLY_DENIAL)
       expect(result.stopReason).toBe('completed')
-      expect(child.session.snapshotEvents().slice(1, 3)).toMatchObject([
-        { type: 'sandbox/mode', seq: 1, data: { mode: 'read-only', source: 'delegation' } },
-        { type: 'approval/policy', seq: 2, data: { policy: 'never', source: 'delegation' } },
+      expect(child.session.snapshotEvents().slice(2, 4)).toMatchObject([
+        { type: 'sandbox/mode', seq: 2, data: { mode: 'read-only', source: 'delegation' } },
+        { type: 'approval/policy', seq: 3, data: { policy: 'never', source: 'delegation' } },
       ])
       expect(child.session.firstLiveSeq).toBe(0)
       expect(child.session.header.isSeeded).toBe(false)
@@ -186,6 +197,7 @@ describe('in-process policy inheritance', () => {
       expect(contextText).toContain('Approval prompts are disabled')
       // The statement rides runtime context; the system node (surface node 0) stays uniform.
       expect(contextText).toContain('You are a delegated subagent')
+      expect(contextText).toContain('Other user messages come from the human user')
       const systemHead = child.session.deriveMessages()[0]
       if (systemHead?.role !== 'system') throw new Error('child surface node 0 is not a system message')
       expect(child.session.surface.nodes[0]).toBe(systemNode.seq)
@@ -201,30 +213,36 @@ describe('in-process policy inheritance', () => {
     }
   })
 
-  it('places inherited events after a fork prefix so fresh policy wins stale seed state', async () => {
+  it('inherits a sandbox change after the last turn and records the delegated mode separately', async () => {
     const script: Script = []
     const { ctx, parent } = await setupWalled(script)
     const blocked = join(workspace, 'fork-blocked.txt')
     setSandboxMode(parent.session, 'workspace-write')
-    const seed = parent.session.snapshotEvents()
+    startParentStep(parent.session)
+    finishParentTurn(parent.session)
     setSandboxMode(parent.session, 'read-only')
+    const seedLength = parent.session.seq
     script.push(
       toolCallResponse('write', 'write', { file_path: blocked, content: 'escaped' }),
       textResponse('child done'),
     )
 
-    const run = await startPreparedActivation(spawnRequest(parent), { seed })
+    const starting = startPreparedActivation(spawnRequest(parent), { inheritsParentContext: true })
+    setSandboxMode(parent.session, 'workspace-write')
+    const run = await starting
     try {
       await run.result
       const child = run.localAgent
 
       expect(child.session.header.isSeeded).toBe(true)
-      expect(child.session.inheritedEventCount).toBe(1)
-      expect(child.session.firstLiveSeq).toBe(seed.length)
-      // seq 1 is the constructor's end-seed marker.
-      expect(child.session.snapshotEvents().filter(event => event.type === 'sandbox/mode')).toMatchObject([
+      expect(child.session.inheritedEventCount).toBe(seedLength)
+      const events = await child.session.readEvents()
+      expect(events[seedLength]).toMatchObject({ type: 'session/end-seed', data: { inherited: true } })
+      expect(child.session.firstLiveSeq).toBe(seedLength + 1)
+      expect(events.filter(event => event.type === 'sandbox/mode')).toMatchObject([
         { seq: 0, data: { mode: 'workspace-write' } },
-        { seq: 3, data: { mode: 'read-only', source: 'delegation' } },
+        { seq: seedLength - 1, data: { mode: 'read-only' } },
+        { seq: seedLength + 3, data: { mode: 'read-only', source: 'delegation' } },
       ])
       await expect(readFile(blocked, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
       expect(ctx.sandboxPolicy.overrideOf(child.session)).toBe('read-only')
@@ -270,7 +288,7 @@ describe('in-process policy inheritance', () => {
       expect(await readFile(allowed, 'utf8')).toBe('fine')
       expect(child.session.snapshotEvents().some(event => event.type === 'sandbox/mode')).toBe(false)
       expect(child.session.snapshotEvents().filter(event => event.type === 'approval/policy')).toMatchObject([
-        { seq: 1, data: { policy: 'never', source: 'delegation' } },
+        { seq: 2, data: { policy: 'never', source: 'delegation' } },
       ])
       expect(child.session.firstLiveSeq).toBe(0)
     } finally {

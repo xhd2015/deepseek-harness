@@ -1,6 +1,6 @@
 /** Chat-owned conversion from durable Session events to Chat view data. */
 
-import type { ContentBlock, StreamChunk } from '@deepseek-ai/dsh-llm/types'
+import type { ContentBlock } from '@deepseek-ai/dsh-llm/types'
 import type {
   AssistantBlock, ContextProducerView, KnownContextForm,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
@@ -11,6 +11,72 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? value as Record<string, unknown>
     : null
+}
+
+function hasVisibleText(value: unknown): boolean {
+  if (!Array.isArray(value)) return false
+  return value.some((part) => {
+    const record = asRecord(part)
+    return record !== null && typeof record.text === 'string' && record.text.trim() !== ''
+  })
+}
+
+/** OpenAI Fernet token. Codex ciphertext starts with this; other providers do not. */
+const CODEX_ENCRYPTED_PREFIX = 'gAAAAA'
+
+/** Which empty-summary ciphertext a reasoning replay carries, if either. */
+export type CiphertextReasoning = 'codex' | 'opaque'
+
+/**
+ * Classify a reasoning replay that has ciphertext and no readable summary, so it
+ * renders as one labeled row instead of raw text. Local: the client bundle
+ * cannot value-import the conversation package.
+ * @param block - replay block stored beside the assistant content block.
+ * @returns `codex` for an OpenAI Fernet blob, `opaque` for any other ciphertext, or null.
+ */
+export function ciphertextReasoning(block: unknown): CiphertextReasoning | null {
+  const replay = asRecord(block)
+  if (replay === null || replay.type !== 'reasoning') return null
+  const signature = replay.thinkingSignature
+  if (typeof signature !== 'string' || signature.length === 0) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(signature) as unknown
+  } catch {
+    return null
+  }
+  const item = asRecord(parsed)
+  if (item === null || item.type !== 'reasoning') return null
+  if (typeof item.encrypted_content !== 'string' || item.encrypted_content.length === 0) return null
+  if (hasVisibleText(item.summary) || hasVisibleText(item.content)) return null
+  return item.encrypted_content.startsWith(CODEX_ENCRYPTED_PREFIX) ? 'codex' : 'opaque'
+}
+
+/**
+ * Build the Chat block for one reasoning segment, keeping a ciphertext hint
+ * distinct from real thinking text.
+ * @param text - the segment's reasoning text.
+ * @param replayBlock - replay block stored at the same index, when present.
+ * @returns the Chat reasoning block.
+ */
+function reasoningBlock(text: string, replayBlock: unknown): AssistantBlock {
+  if (text.trim() !== '') return { kind: 'reasoning', text }
+  const hint = ciphertextReasoning(replayBlock)
+  if (hint === 'codex') return { kind: 'reasoning', text, encrypted: true }
+  if (hint === 'opaque') return { kind: 'reasoning', text, opaque: true }
+  return { kind: 'reasoning', text }
+}
+
+/**
+ * Replay blocks stored beside an assistant message, when the envelope has them.
+ * @param source - assistant message source.
+ * @returns the replay blocks, or undefined when the source carries none.
+ */
+export function replayBlocksFromSource(source: unknown): readonly unknown[] | undefined {
+  const record = asRecord(source)
+  const replay = record === null ? null : asRecord(record.replayState)
+  const blocks = replay?.blocks
+  return Array.isArray(blocks) ? blocks : undefined
 }
 
 function readString(record: Record<string, unknown>, key: string): string | null {
@@ -100,21 +166,26 @@ export function skillInvocationName(source: unknown): string | null {
 /**
  * Classify finalized Assistant content for Chat rendering.
  * @param content - Core content blocks.
+ * @param replayBlocks - replay blocks stored at the same indexes, when the source has them.
  * @returns Chat blocks in source order.
  */
-export function toAssistantBlocks(content: readonly ContentBlock[]): AssistantBlock[] {
-  return content.map(toAssistantBlock)
+export function toAssistantBlocks(
+  content: readonly ContentBlock[],
+  replayBlocks?: readonly unknown[],
+): AssistantBlock[] {
+  return content.map((block, index) => toAssistantBlock(block, replayBlocks?.[index]))
 }
 
 /**
  * Classify one finalized Assistant block for Chat rendering.
  * @param block - Core content block.
+ * @param replayBlock - replay block stored at the same index, when the source has one.
  * @returns Chat block.
  */
-export function toAssistantBlock(block: ContentBlock): AssistantBlock {
+export function toAssistantBlock(block: ContentBlock, replayBlock?: unknown): AssistantBlock {
   switch (block.type) {
     case 'text': return { kind: 'text', text: block.text }
-    case 'reasoning': return { kind: 'reasoning', text: block.text }
+    case 'reasoning': return reasoningBlock(block.text, replayBlock)
     case 'image': return { kind: 'image', attachment: block.attachment }
     case 'tool-call': return { kind: 'tool-call', callId: String(block.id), name: block.name, argsRaw: block.arguments }
     default: return { kind: 'other', block }
@@ -156,23 +227,6 @@ export function displayFailure(failure: unknown): DisplayFailure {
   return {
     ...(code === undefined ? {} : { code }),
     message: typeof record.message === 'string' ? record.message : JSON.stringify(failure),
-  }
-}
-
-/**
- * Whether a stream chunk carries visible model output for Chat timing.
- * @param chunk - Stream chunk to inspect.
- * @returns true for a non-empty text, reasoning, or Tool-call delta.
- */
-export function isTokenDelta(chunk: StreamChunk): boolean {
-  switch (chunk.type) {
-    case 'text-delta':
-    case 'reasoning-delta':
-      return chunk.text !== ''
-    case 'tool-call-delta':
-      return chunk.argumentsDelta !== '' || chunk.name !== undefined
-    default:
-      return false
   }
 }
 

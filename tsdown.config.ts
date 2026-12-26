@@ -20,10 +20,10 @@ function isBuildFaceClient(value: unknown): boolean {
  */
 export default defineConfig(({ env }) => {
   const client = isBuildFaceClient(env?.DSH_BUILD_FACE)
-  const packages = workspacePackageGlobs(globSync(['vendor/*/package.json', 'packages/*/*/package.json'], { cwd: import.meta.dirname }))
+  const packages = workspacePackageGlobs(globSync(['vendor/*/package.json', 'vendor/im/*/package.json', 'packages/*/*/package.json'], { cwd: import.meta.dirname }))
   return {
     workspace: [...packages, 'apps/cli', ...client ? [] : ['apps/desktop-host']],
-    entry: client ? '' : ['lib/types/{index,startup}.js'],
+    entry: client ? '' : ['lib/types/{index,startup,open}.js'],
     outDir: 'lib',
     format: ['esm'],
     platform: 'node',

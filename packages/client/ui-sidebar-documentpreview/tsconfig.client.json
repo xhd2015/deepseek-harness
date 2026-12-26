@@ -7,10 +7,14 @@
   },
   "include": [
     "src/client",
-    "src/config.ts",
+    "src/defaults.ts",
+    "src/types.ts",
     "src/css-modules.d.ts"
   ],
   "references": [
+    {
+      "path": "../config"
+    },
     {
       "path": "../../api/gateway/tsconfig.client.json"
     },
@@ -31,6 +35,9 @@
     },
     {
       "path": "../store"
+    },
+    {
+      "path": "../ui-code-viewer"
     },
     {
       "path": "../ui-dockkit"
@@ -60,10 +67,10 @@
       "path": "../../util/workspace-path"
     },
     {
-      "path": "../connection/tsconfig.client.json"
+      "path": "../../session/working-directory"
     },
     {
-      "path": "../../../vendor/schemastery"
+      "path": "../connection/tsconfig.client.json"
     },
     {
       "path": "../../document/office-kit"

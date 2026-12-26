@@ -13,7 +13,7 @@ import { DirectoryNode } from '../src/client/directory-node.ts'
 import { memoryBook, scriptedSearch } from './search-fixture.client.ts'
 import { scriptedList } from './scripted-list.client.ts'
 import { sessionFileAddress } from '@deepseek-ai/dsh-util-workspace-path'
-import type { PaneId, TabId } from '@deepseek-ai/dsh-client-ui-dockkit'
+import type { PaneId, TabId } from '@deepseek-ai/dsh-client-ui-dockkit/client'
 
 const SESSION = 's-1' as SessionId
 const ROOT = '/work/app'
@@ -68,7 +68,7 @@ describe('filesFace', () => {
     h.face.toggle(PANE, root, child, [root])
     const stream = await h.watches.ready(child)
     expect(h.snapshot()?.expanded).toEqual([root, child])
-    expect(h.list).toHaveBeenLastCalledWith(SESSION, child, stream.signal)
+    expect(h.list).toHaveBeenLastCalledWith(SESSION, { path: child }, stream.signal)
     await h.settle({ ok: true, value: { entries: [], truncated: false } })
   })
 
@@ -82,7 +82,7 @@ describe('filesFace', () => {
     expect(list).not.toHaveBeenCalled()
     expect(snapshot()).toEqual({ root: ROOT, expanded: [ROOT], levels: {}, autoRefresh: true })
     await stream.deliver('ready')
-    expect(list).toHaveBeenCalledWith(SESSION, ROOT, stream.signal)
+    expect(list).toHaveBeenCalledWith(SESSION, { path: ROOT }, stream.signal)
     expect(snapshot()!.levels[ROOT]).toEqual({ kind: 'loading' })
     await settle({ ok: true, value: LEVEL })
     expect(snapshot()!.levels[ROOT]).toEqual({ kind: 'ready', level: LEVEL })
@@ -109,7 +109,7 @@ describe('filesFace', () => {
     expect(snapshot()!.expanded).toEqual([ROOT, child])
     expect(list).toHaveBeenCalledTimes(1)
     const childStream = await watches.ready(child)
-    expect(list).toHaveBeenLastCalledWith(SESSION, child, childStream.signal)
+    expect(list).toHaveBeenLastCalledWith(SESSION, { path: child }, childStream.signal)
     await settle({ ok: true, value: LEVEL })
     face.toggle(PANE, ROOT, child, [ROOT, child])
     expect(childStream.signal.aborted).toBe(true)
@@ -124,7 +124,7 @@ describe('filesFace', () => {
     const reopened = await watches.ready(child, 1)
     expect(reopened.signal).not.toBe(childStream.signal)
     expect(reopened.signal.aborted).toBe(false)
-    expect(list).toHaveBeenLastCalledWith(SESSION, child, reopened.signal)
+    expect(list).toHaveBeenLastCalledWith(SESSION, { path: child }, reopened.signal)
     const current: DirLevel = { entries: [{ name: 'new.ts', type: 'file' }], truncated: false }
     await settle({ ok: true, value: current })
     expect(snapshot()!.levels[child]).toEqual({ kind: 'ready', level: current })
@@ -395,6 +395,31 @@ describe('filesFace', () => {
     await stream.released.promise
   })
 
+  it('records a watch failure the Host reported under its own code', async () => {
+    const h = mount()
+    const reported = Promise.withResolvers<undefined>()
+    const unsubscribe = h.instance.subscribe(() => {
+      const level = h.snapshot()?.levels[ROOT]
+      if (level?.kind === 'ready' && level.failure !== undefined) reported.resolve(undefined)
+    })
+    onTestFinished(unsubscribe)
+    h.attach()
+    h.face.hold(PANE, ROOT)
+    const stream = await h.watches.forPath(ROOT)
+    // The Remote face's bundle throws its own copy of the class, which fails `instanceof` in this one.
+    stream.fail(Object.assign(new Error('no entry at "/work/app"'), {
+      isDSHRemoteError: true, code: 'workspace-file/not-found', details: { path: ROOT },
+    }))
+    expect((await h.waitForList(0)).path).toBe(ROOT)
+    await h.settle({ ok: true, value: LEVEL })
+    await reported.promise
+    expect(h.snapshot()!.levels[ROOT]).toMatchObject({
+      kind: 'ready', level: LEVEL,
+      failure: { code: 'workspace-file/not-found', message: 'no entry at "/work/app"', details: { path: ROOT } },
+    })
+    await stream.released.promise
+  })
+
   it('does not publish a watch failure when the pane closes during its fallback list', async () => {
     const close = vi.spyOn(DirectoryNode.prototype, 'close')
     onTestFinished(() => { close.mockRestore() })
@@ -591,8 +616,8 @@ describe('createList', () => {
     const list = vi.fn<WorkspaceFilesListRemote['workspaceFiles']['list']>()
       .mockResolvedValue({ ok: true, value: listing })
     const signal = new AbortController().signal
-    const result = await createList({ workspaceFiles: { list } })(SESSION, `${ROOT}/src`, signal)
-    expect(list).toHaveBeenCalledWith(SESSION, `${ROOT}/src`, signal)
+    const result = await createList({ workspaceFiles: { list } })(SESSION, { path: `${ROOT}/src` }, signal)
+    expect(list).toHaveBeenCalledWith(SESSION, { path: `${ROOT}/src` }, signal)
     expect(result).toEqual({ ok: true, value: { entries: listing.entries, truncated: true } })
   })
 
@@ -600,7 +625,7 @@ describe('createList', () => {
     const error = new RemoteError('workspace-file/not-directory', 'file', { path: 'x', kind: 'file' })
     const list = vi.fn<WorkspaceFilesListRemote['workspaceFiles']['list']>()
       .mockResolvedValue({ ok: false, error })
-    const result = await createList({ workspaceFiles: { list } })(SESSION, `${ROOT}/x`, new AbortController().signal)
+    const result = await createList({ workspaceFiles: { list } })(SESSION, { path: `${ROOT}/x` }, new AbortController().signal)
     expect(result).toEqual({ ok: false, error })
   })
 })

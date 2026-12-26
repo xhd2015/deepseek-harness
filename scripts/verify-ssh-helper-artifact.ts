@@ -81,7 +81,9 @@ export async function runArtifactDriver(config: string, report: string, sandbox:
  * @param workspace - target-side workspace path.
  * @returns YAML consumed by the normal application boot path.
  */
-export function artifactComposition(connection: { id: string; name: string; config: object }, workspace: string): string {
+export function artifactComposition(
+  connection: { id: string; name: string; config: object }, workspace: string,
+): string {
   const rows = [
     { id: 'projections', name: '@deepseek-ai/dsh-session-projection' },
     { id: 'policy', name: '@deepseek-ai/dsh-sandbox-policy', config: { mode: 'workspace-write', workspaceRoot: workspace } },
@@ -136,6 +138,7 @@ export async function verifySshHelper(argv: string[]): Promise<void> {
       TSX_TSCONFIG_PATH: join(root, 'tsconfig.base.json'), DSH_TELEMETRY_DISABLED: '1',
       ...(values.backend === undefined ? {} : { DSH_EXPECT_SANDBOX_RUNNER: values.backend }),
     }
+    // Exercise two concurrent scoped-repl consumers sharing a fresh native cache.
     const runs = await Promise.allSettled([0, 1].map(async (index) => {
       const cwd = join(workspace, String(index))
       await mkdir(cwd)

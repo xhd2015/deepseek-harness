@@ -5,16 +5,17 @@
  * explicit act of widening what features may do to the sessions domain.
  */
 import type { Context } from '@deepseek-ai/cordis'
+import type { EncodedImageAttachment } from '@deepseek-ai/dsh-attachment/types'
+import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type { SubagentAddress } from '@deepseek-ai/dsh-subagent/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
-import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type { AgentContext } from '../scope.ts'
-import type { SessionSearchResultItem } from '../sessions/manager.ts'
+import type { SessionSearchFrame, SessionSearchStreamRequest } from '../../types.ts'
 import type { SessionBinding, SessionListState } from '../sessions/service.ts'
 import type { SessionFace } from './session.ts'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
-import type { SessionReferenceSource } from '../index.ts'
+import type { SessionReferenceSource, SessionRetainFacet } from '../index.ts'
 
 export type { AgentContext } from '../scope.ts'
 
@@ -32,9 +33,20 @@ export interface SessionReference extends Disposable {
   release(): void
 }
 
-/** Consumer identity and optional cancellation of one acquisition waiter. */
+/** Consumer identity, retained facets, and optional cancellation of one acquisition waiter. */
 export interface SessionRetainOptions {
   readonly source: SessionReferenceSource
+  /**
+   * Whether this reference keeps the Session's own event connection and the event window it keeps current, so a
+   * return shows the data at once. Defaults to `true`; `false` keeps only the Session object and its local state,
+   * such as the composer draft. This is not the page's transport connection.
+   */
+  readonly connection?: boolean | undefined
+  /**
+   * Owner-declared facets this reference keeps computing over the Session's data; an absent key is not computed.
+   * The set is fixed for the reference's lifetime.
+   */
+  readonly facets?: Readonly<Partial<Record<SessionRetainFacet, true>>> | undefined
   readonly signal?: AbortSignal | undefined
 }
 
@@ -43,6 +55,13 @@ export interface SessionRetainInfo {
   readonly referenceCount: number
   /** Positive source counts only; a source without references is absent. */
   readonly retainedBy: Readonly<Partial<Record<SessionReferenceSource, number>>>
+  /**
+   * Positive counts of references retaining each facet; absent while no reference retains any facet.
+   * Owners read their facet here, for example `(info.retainedFacets?.conversation ?? 0) > 0`.
+   */
+  readonly retainedFacets?: Readonly<Partial<Record<SessionRetainFacet, number>>>
+  /** Positive count of references keeping the event connection; absent while none does. */
+  readonly connectionCount?: number
 }
 
 /** The sessions-service face injected as `ctx.sessions`. */
@@ -73,11 +92,37 @@ export interface ISessions {
    */
   retainInfo(id: SessionId): ObservableSnapshot<SessionRetainInfo>
   /**
-   * The `session.search` result bound the wire schema fixes, exposed to
-   * presentation as injected data. Not per-connection state: every transport
+   * The number of hits the first `session.searchStream` page requests, exposed
+   * to presentation as injected data. Not per-connection state: every transport
    * (fixture included) reports the same number.
    */
   readonly searchResultLimit: number
+  /**
+   * Create a Session for a new conversation on the Host. The Host reuses the
+   * named blank Session while it is reusable and otherwise creates another; the
+   * Session runs the named preset, or the Host default when none is named.
+   * @param opts - target workspace or directory, an optional blank Session to reuse, and an optional Agent preset.
+   * @returns the catalogued identity the Host created or reused; retain it before borrowing its binding.
+   */
+  /**
+   * Create a Session with its first input already in place.
+   *
+   * A draft is left unsent in the composer; a prompt is submitted. An input that
+   * fails does not discard the Session: the identity comes back with
+   * `inputError`, so a caller retries the input instead of creating a second one.
+   * @param opts - where to create, the draft or prompt, and the prompt's images.
+   * @returns the created or reused Session, and why its input failed when it did.
+   */
+  createWithInput(opts: {
+    workspaceId?: WorkspaceId
+    cwd?: string
+    sessionId?: SessionId
+    agentPreset?: string
+    draft?: string
+    draftImages?: readonly EncodedImageAttachment[]
+    prompt?: string
+    images?: readonly EncodedImageAttachment[]
+  }): Promise<RemoteResult<{ sessionId: SessionId; inputError?: string }>>
   /**
    * Create a Session for a new conversation on the Host. The Host reuses the
    * named blank Session while it is reusable and otherwise creates another; the
@@ -111,16 +156,13 @@ export interface ISessions {
    */
   refresh(): Promise<void>
   /**
-   * Search the Host's visible message-content index. Results stay
-   * request-local; the list snapshot remains the metadata authority.
-   * @param query - non-blank literal phrase.
-   * @param signal - cancellation for a superseded search.
-   * @returns bounded results, or a business/transport error.
+   * Stream ranked content search hits from the Host's index. Results stay request-local; the list
+   * snapshot remains the metadata authority.
+   * @param request - search text, archived-Session choice, and follow-up `expanded`, `seen`, and `continuation` options.
+   * @param signal - cancellation for a superseded search; it closes the Remote stream.
+   * @returns `matches` batches followed by one `done` frame; a transport or Host failure rejects iteration.
    */
-  search(
-    query: string,
-    signal: AbortSignal,
-  ): Promise<RemoteResult<{ items: SessionSearchResultItem[]; hasMore: boolean }>>
+  searchStream(request: SessionSearchStreamRequest, signal: AbortSignal): AsyncIterable<SessionSearchFrame>
   /**
    * Fork a session from an exact inclusive prefix of the source; on
    * resolution the child is catalogued and can be explicitly retained.
@@ -129,13 +171,16 @@ export interface ISessions {
    *   turn is balanced Host-side with synthetic closers, and omission selects
    *   the latest completed-turn prefix), and whether to increment an
    *   inherited durable title, skipping numbers Host-listed titles already use,
-   *   before resolving. `onCreated` observes the catalogued child before that optional rename.
+   *   before resolving. `onCreated` observes the catalogued child before that optional rename,
+   *   including a child published before Workspace attachment failed.
    * @returns the child session id.
    * @throws when the fork fails, or when a requested child-title rename fails after creation.
    */
   fork(opts: {
     sessionId: SessionId
     atSeq?: number
+    /** Child working directory; omission copies the source cwd. */
+    cwd?: string
     increaseTitle?: boolean
     onCreated?: (childId: SessionId) => void
     /** False refuses source migration; omission preserves the Host default. */

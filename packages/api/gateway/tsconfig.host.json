@@ -9,6 +9,7 @@
     "src/access.ts",
     "src/index.ts",
     "src/remote-error-codes.ts",
+    "src/shared-mux-worker.ts",
     "src/stream-protocol.ts",
     "src/stream-server.ts",
     "src/types.ts"
@@ -33,7 +34,7 @@
       "path": "../remote-access/tsconfig.host.json"
     },
     {
-      "path": "../../host/webserver"
+      "path": "../../host/webserver/tsconfig.host.json"
     },
     {
       "path": "../../typert/protocol"
@@ -43,6 +44,9 @@
     },
     {
       "path": "../../util/timeout"
+    },
+    {
+      "path": "../../util/values"
     }
   ]
 }

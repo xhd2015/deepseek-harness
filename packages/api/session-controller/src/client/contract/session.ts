@@ -7,7 +7,7 @@
  * must stub); implementation-internal wire-frame dispatch stays on the class,
  * invisible out here.
  */
-import type { FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
+import type { FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment/types'
 import type { MessageId } from '@deepseek-ai/dsh-llm/types'
 import type { SessionId, SessionSeq } from '@deepseek-ai/dsh-session/types'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
@@ -70,6 +70,10 @@ export interface ISession {
   readonly sessionId: SessionId
   /** Host-computed projection values by key (the useProjection seat). */
   readonly projections: ProjectionsFace
+  /** @returns The local working directory, falling back to the original project directory, or undefined if unknown. */
+  workingDirectory(): string | undefined
+  /** @returns The selected execution host's directory, or the local working directory when no remote host is selected. */
+  executionWorkingDirectory(): string | undefined
   /**
    * Register one local submission echo before the caller serializes and sends
    * the prompt. The echo reconciles against Host events from then on, and
@@ -108,7 +112,7 @@ export interface ISession {
    */
   readAttachment(
     attachment: ImageAttachmentRef,
-  ): Promise<RemoteResult<{ attachment: ImageAttachmentRef; data: Uint8Array }>>
+  ): Promise<RemoteResult<{ attachment: ImageAttachmentRef; data: Uint8Array<ArrayBuffer> }>>
   /**
    * Apply one edit, remove, or Steer action to a still-pending queue occurrence.
    * @param itemId - agent-owned inbox occurrence identity.
@@ -116,6 +120,12 @@ export interface ISession {
    * @returns acceptance, or a business/transport error.
    */
   updateQueue(itemId: MessageId, action: QueueAction): Promise<RemoteResult<{ accepted: true }>>
+  /**
+   * Wake an idle Agent to consume already-pending queued messages in original
+   * order without inserting a new prompt.
+   * @returns acceptance, or a business/transport error.
+   */
+  resumeQueue(): Promise<RemoteResult<{ accepted: true }>>
   /**
    * Cancel the running turn. Pending queued work remains and resumes in FIFO
    * order after the Host reaches cancellation quiescence.
@@ -129,6 +139,14 @@ export interface ISession {
    * @returns the normalized accepted title and its event seq, or the business error.
    */
   rename(title: string): Promise<RemoteResult<{ title: string; seq: SessionSeq }>>
+  /**
+   * Persist the Session-local thinking-cap auto-continue policy and settle the
+   * projection cell from the response so `useProjection` updates without
+   * waiting for the control-stream frame.
+   * @param enabled - whether a later reasoning-only `max-tokens` stop should auto-continue.
+   * @returns the stored policy and its event seq, or the business error.
+   */
+  setThinkingCapAutoContinue(enabled: boolean): Promise<RemoteResult<{ enabled: boolean; seq: SessionSeq }>>
   /**
    * Extend history by at least 50 messages and two Turn starts, including a
    * partial Turn at the window's beginning. Stop at 500 messages or history

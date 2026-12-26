@@ -89,13 +89,17 @@ describe('DeepSeek request-image pricing', () => {
     }])
   })
 
-  it('honors the low-detail pixel budget preset', () => {
-    const image = ref('photo', 4096, 4096)
+  it('honors the low-detail pixel budget preset aligned with the 544x544 scale-up floor', () => {
+    const square = ref('photo', 4096, 4096)
+    const wide = ref('wide', 1920, 1080)
     const options = resolveAdapterOptions({
       models: [{ ...VISION_MODEL, imagePixelBudget: 'low' as const }],
     })
-    const prices = deepSeekImageRequestPricing(options, 'vision').priceImages([block(image)])
-    expect(prices[0]!.visualTokens).toBe(184)
+    const prices = deepSeekImageRequestPricing(options, 'vision').priceImages([block(square), block(wide)])
+    expect(prices).toEqual([
+      { visualTokens: 184, text: requestImageHandleText(square, { width: 544, height: 544 }) },
+      { visualTokens: 192, text: requestImageHandleText(wide, { width: 725, height: 408 }) },
+    ])
   })
 
   it('builds handle and placeholder text through the supplied access resolution', () => {
@@ -138,9 +142,11 @@ describe('DeepSeek request-image pricing', () => {
 })
 
 it('exposes the same image dimensions and byte budget used by DeepSeek request preparation', () => {
-  const model = { ...VISION_MODEL, imagePixelBudget: 10_000, imageMaxBytes: 50_000 }
+  const model = { ...VISION_MODEL, imagePixelBudget: 10_000, imageTargetBytes: 50_000 }
   const source = ref('screenshot', 1000, 1000, 60_000)
   const provider = adapter({ models: [model] })
-  expect(provider.imageRequestTarget('deepseek', 'vision', source)).toEqual({ width: 100, height: 100, maxBytes: 50_000 })
+  expect(provider.imageRequestTarget('deepseek', 'vision', source)).toEqual({
+    width: 100, height: 100, maxImageBytes: 32 * 1024 * 1024, imageTargetBytes: 50_000,
+  })
   expect(() => provider.imageRequestTarget('deepseek', 'missing', source)).toThrow('no declared image projection')
 })

@@ -5,7 +5,7 @@ import { useSyncExternalStore } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { TabId } from '@deepseek-ai/dsh-client-ui-dockkit'
+import type { TabId } from '@deepseek-ai/dsh-client-ui-dockkit/client'
 import { ImageBody, imageMediaType, type ImageBodyProps } from '../src/client/image/ImageBody.tsx'
 import { en } from '../src/client/image/locales.ts'
 import { createZoomStore, type ZoomState } from '../src/client/zoom/store.ts'
@@ -166,4 +166,14 @@ it('opens the original image menu from the preview', async () => {
   const image = await screen.findByRole('img', { hidden: true })
   fireEvent.contextMenu(image, { clientX: 35, clientY: 46 })
   expect(openMenu).toHaveBeenLastCalledWith({ kind: 'image', value: { sessionId: 'image', path: 'asset.svg', url: 'blob:https://preview.invalid/1', mediaType: 'image/svg+xml' } }, { x: 35, y: 46 })
+})
+
+it('keeps the originating Session and execution host on a remote image menu', async () => {
+  const openMenu = vi.fn()
+  render(<ImageBody {...props()} resourceAddress="dsh-resource://file/session/source//remote/photo.png?host=build"
+    useContextMenu={contextMenuHook(openMenu)} />)
+  fireEvent.contextMenu(await screen.findByRole('img', { hidden: true }))
+  expect(openMenu.mock.calls[0]?.[0]).toMatchObject({
+    kind: 'image', value: { sessionId: 'source', hostId: 'build', path: '/remote/photo.png' },
+  })
 })

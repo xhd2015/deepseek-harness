@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
-import { createRef, useState } from 'react'
+import { createRef, useLayoutEffect, useState } from 'react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { Button, ConnectionIndicator, Input, Menu, MenuItemButton, Modal, Pill } from '@deepseek-ai/dsh-client-ui-primitives'
-import { POINTER_GRACE_MS } from '../src/pointer-grace.ts'
-import { focusWithoutRing } from '../src/focus.ts'
-import buttonCss from '../src/Button.module.css'
+import { Button, ConnectionIndicator, Input, Menu, MenuItemButton, Modal, Pill } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { POINTER_GRACE_MS } from '../src/client/pointer-grace.ts'
+import { focusWithoutRing } from '../src/client/focus.ts'
+import buttonCss from '../src/client/Button.module.css'
 
 afterEach(cleanup)
 
@@ -32,7 +32,7 @@ describe('isMobileDevice', () => {
         else Object.defineProperty(navigator, name, descriptor)
       })
     }
-    const { isMobileDevice } = await import('../src/focus.ts')
+    const { isMobileDevice } = await import('../src/client/focus.ts')
     expect(isMobileDevice()).toBe(mobile)
   })
 
@@ -41,16 +41,16 @@ describe('isMobileDevice', () => {
     const desktopUA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)'
     const ua = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(mobile ? mobileUA : desktopUA)
     onTestFinished(() => { ua.mockRestore() })
-    const first = await import('../src/focus.ts')
+    const first = await import('../src/client/focus.ts')
     expect(first.isMobileDevice()).toBe(mobile)
 
     ua.mockReturnValue(mobile ? desktopUA : mobileUA)
-    const other = await import('@deepseek-ai/dsh-client-ui-primitives/src/focus.ts')
+    const other = await import('@deepseek-ai/dsh-client-ui-primitives/src/client/focus.ts')
     expect(other.isMobileDevice()).toBe(mobile)
     expect(ua).toHaveBeenCalledTimes(1)
 
     vi.resetModules()
-    const reloaded = await import('../src/focus.ts')
+    const reloaded = await import('../src/client/focus.ts')
     expect(reloaded.isMobileDevice()).toBe(!mobile)
     expect(ua).toHaveBeenCalledTimes(2)
   })
@@ -169,6 +169,27 @@ describe('MenuItemButton', () => {
     expect(row.hasAttribute('aria-current')).toBe(false)
     rerender(<MenuItemButton onSelect={onSelect}>Notes</MenuItemButton>)
     expect(row.hasAttribute('aria-current')).toBe(false)
+  })
+})
+
+describe('MenuItemButton checked', () => {
+  it('renders an independent on/off box instead of an action row', () => {
+    const onSelect = vi.fn()
+    const { rerender } = render(<MenuItemButton checked onSelect={onSelect}>Auto-continue</MenuItemButton>)
+    const row = screen.getByRole('menuitemcheckbox', { name: 'Auto-continue' })
+    expect(row.getAttribute('aria-checked')).toBe('true')
+    // The box is a sibling of the label, so the accessible name stays the label alone.
+    expect(row.querySelector('span[aria-hidden="true"] svg')).not.toBeNull()
+    fireEvent.click(row)
+    expect(onSelect).toHaveBeenCalledOnce()
+
+    rerender(<MenuItemButton checked={false} onSelect={onSelect}>Auto-continue</MenuItemButton>)
+    expect(row.getAttribute('aria-checked')).toBe('false')
+    expect(row.querySelector('span[aria-hidden="true"] svg')).toBeNull()
+
+    // Omitting the flag returns the row to an ordinary action.
+    rerender(<MenuItemButton onSelect={onSelect}>Auto-continue</MenuItemButton>)
+    expect(screen.getByRole('menuitem', { name: 'Auto-continue' }).hasAttribute('aria-checked')).toBe(false)
   })
 })
 
@@ -427,6 +448,105 @@ describe('Menu', () => {
     outside.focus()
     expect(fireEvent.keyDown(outside, { key: 'Tab' })).toBe(true)
     outside.remove()
+  })
+
+  it.each([false, true])('keeps child buttons and explained rows in the walk with search %s', (withSearch) => {
+    const onClose = vi.fn()
+    const onSelect = vi.fn()
+    const onRetry = vi.fn()
+    render(<Menu open autoFocus anchor={<button type="button">trigger</button>} onClose={onClose}
+      items={[{ id: 'unavailable', label: 'Unavailable', disabled: true }, { id: 'copy', label: 'Copy' }]}
+      footer={[{ id: 'add', label: 'Add workspace' }]} onSelect={onSelect}
+      search={withSearch ? { label: 'Filter actions', clearLabel: 'Clear filter', value: '', onChange: () => {} } : undefined}>
+      <button type="button" onClick={onRetry}>Retry</button>
+      <MenuItemButton disabled disabledReason="Waiting for access" onSelect={onSelect}>Locked</MenuItemButton>
+    </Menu>)
+    const trigger = screen.getByRole('button', { name: 'trigger' })
+    const copy = screen.getByRole('menuitem', { name: 'Copy' })
+    const retry = screen.getByRole('button', { name: 'Retry' })
+    const locked = screen.getByRole('menuitem', { name: 'Locked' })
+    const add = screen.getByRole('menuitem', { name: 'Add workspace' })
+    if (withSearch) expect(document.activeElement).toBe(screen.getByRole('searchbox'))
+    else expect(document.activeElement).toBe(copy)
+
+    trigger.focus()
+    fireEvent.keyDown(trigger, { key: 'Tab' })
+    expect(document.activeElement).toBe(copy)
+    fireEvent.keyDown(copy, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(retry)
+    expect(fireEvent.keyDown(retry, { key: 'Tab' })).toBe(true)
+    fireEvent.click(retry)
+    expect(onRetry).toHaveBeenCalledOnce()
+    fireEvent.keyDown(retry, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(locked)
+    fireEvent.keyDown(locked, { key: 'Home' })
+    expect(document.activeElement).toBe(copy)
+    fireEvent.keyDown(copy, { key: 'End' })
+    expect(document.activeElement).toBe(add)
+    fireEvent.keyDown(add, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(copy)
+    act(() => { locked.focus() })
+    fireEvent.keyDown(locked, { key: 'Tab' })
+    expect(onClose).toHaveBeenCalledOnce()
+    expect(onSelect).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(trigger)
+  })
+
+  describe('with autoFocus rows that arrive after the menu opens', () => {
+    const loading = [{ id: 'loading', label: 'Loading', disabled: true }]
+    const loaded = [{ id: 'bash', label: 'bash' }, { id: 'zsh', label: 'zsh' }]
+    /** `onLoaded` runs in the commit that adds the rows, before the menu's own focus effect. */
+    function LateRows({ rows, onLoaded, ignoreClose = false }: {
+      readonly rows: typeof loading | typeof loaded
+      readonly onLoaded?: () => void
+      readonly ignoreClose?: boolean
+    }) {
+      const [open, setOpen] = useState(false)
+      useLayoutEffect(() => { if (rows === loaded) onLoaded?.() }, [rows])
+      return <Menu open={open} autoFocus items={rows} onClose={() => { if (!ignoreClose) setOpen(false) }}
+        anchor={<button type="button" onClick={() => { setOpen(true) }}>shells</button>} />
+    }
+    const openMenu = (): HTMLElement => {
+      const trigger = screen.getByRole('button', { name: 'shells' })
+      act(() => { trigger.focus() })
+      fireEvent.click(trigger)
+      return trigger
+    }
+
+    it('focuses the first row when the rows arrive', () => {
+      const { rerender } = render(<LateRows rows={loading} />)
+      const trigger = openMenu()
+      expect(document.activeElement).toBe(trigger)
+      rerender(<LateRows rows={loaded} />)
+      expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'bash' }))
+    })
+
+    it.each([
+      { name: 'Escape', init: { key: 'Escape' } },
+      { name: 'Shift+Tab', init: { key: 'Tab', shiftKey: true } },
+    ])('keeps focus on the trigger when $name closes the menu before the rows take focus, then focuses them on reopening', ({ init }) => {
+      // Testing Library's fireEvent would flush the pending focus effect before the key.
+      const press = (): void => {
+        document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true }))
+      }
+      const { rerender } = render(<LateRows rows={loading} onLoaded={press} />)
+      const trigger = openMenu()
+      rerender(<LateRows rows={loaded} onLoaded={press} />)
+      expect(screen.queryByRole('menu')).toBeNull()
+      expect(document.activeElement).toBe(trigger)
+
+      openMenu()
+      expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'bash' }))
+    })
+
+    it('focuses late rows when the owner keeps the menu open after Escape', () => {
+      const { rerender } = render(<LateRows rows={loading} ignoreClose />)
+      const trigger = openMenu()
+      fireEvent.keyDown(trigger, { key: 'Escape' })
+      expect(document.activeElement).toBe(trigger)
+      rerender(<LateRows rows={loaded} ignoreClose />)
+      expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'bash' }))
+    })
   })
 
   it('walks the list with the arrows without autoFocus, wrapping at both ends', () => {

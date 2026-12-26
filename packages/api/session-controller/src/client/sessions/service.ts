@@ -1,10 +1,12 @@
 /** Client catalog and source-labelled ownership of exact Session generations. */
 import type { Context, Fiber } from '@deepseek-ai/cordis'
+import type { EncodedImageAttachment } from '@deepseek-ai/dsh-attachment'
 import type { SubagentAddress } from '@deepseek-ai/dsh-subagent/client'
-import { SessionSeq, type SessionId } from '@deepseek-ai/dsh-session/types'
+import { SessionSeq, type SessionId, type SessionOrigin } from '@deepseek-ai/dsh-session/types'
 import { workspaceTitleOf } from '@deepseek-ai/dsh-util-workspace-path'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import { SESSION_SEARCH_RESULT_LIMIT } from '../../types.ts'
+import type { SessionSearchFrame, SessionSearchStreamRequest } from '../../types.ts'
 import type { SessionProjectionSummaryValues } from '@deepseek-ai/dsh-session-projection/types'
 import {
   createSnapshotStore, notifySubscribers, type ObservableSnapshot, type SnapshotStore,
@@ -15,11 +17,12 @@ import type { SessionFace } from '../contract/session.ts'
 import type {
   AgentContext, ISessions, SessionReference, SessionRetainInfo, SessionRetainOptions, SessionTarget,
 } from '../contract/sessions.ts'
-import type { SessionReferenceSource } from '../index.ts'
+import type { SessionReferenceSource, SessionRetainFacet } from '../index.ts'
 import { createScope, scopeIdentityOf, scopeOf as scopeTagOf } from '../scope.ts'
+import { EMPTY_RETAIN_INFO, heldFacets, shiftRetention } from './facets.ts'
 import { SessionManager } from './manager.ts'
 import type { SessionRemotes } from './remotes.ts'
-import type { SessionListPhase, SessionSearchResultItem, SessionProjectionSnapshot } from './manager.ts'
+import type { SessionListPhase, SessionProjectionSnapshot } from './manager.ts'
 import type { Session } from './session.ts'
 import type { SessionListEntry } from './lineage.ts'
 
@@ -33,7 +36,7 @@ export interface SessionSummary {
   cwd?: string
   parentId?: SessionId
   /** Coarse durable origin for navigation filtering; not a continuation capability. */
-  origin?: 'subagent'
+  origin?: SessionOrigin
   /** Format classification supplied by the Host list, when available. */
   formatStatus?: SessionListEntry['formatStatus']
   /** Host running state for `ids` members; a display fallback for other rows. */
@@ -159,13 +162,17 @@ function incrementedTitle(title: string): string {
   return `${title} (1)`
 }
 
-/** Source labels are dictionary keys, including names also present on Object.prototype. */
-function freezeRetainedBy(counts: Partial<Record<SessionReferenceSource, number>>): SessionRetainInfo['retainedBy'] {
-  Object.setPrototypeOf(counts, null)
-  return Object.freeze(counts)
+/**
+ * Drop what no remaining reference keeps: the connection when none keeps it, otherwise the older window pages
+ * when no facet computes over them any longer.
+ */
+function releaseConnectionWork(session: Session, before: SessionRetainInfo, after: SessionRetainInfo): void {
+  if ((before.connectionCount ?? 0) > 0 && after.connectionCount === undefined) {
+    void session.disconnect()
+    return
+  }
+  if (before.retainedFacets !== undefined && after.retainedFacets === undefined) session.bufferOlder()
 }
-
-const EMPTY_RETAIN_INFO: SessionRetainInfo = Object.freeze({ referenceCount: 0, retainedBy: freezeRetainedBy({}) })
 
 interface ScopeRecord {
   fiber: Fiber
@@ -249,9 +256,9 @@ class ClientSessionReference implements SessionReference {
 /** Host catalog and local reference allocator; view selection remains outside the Controller. */
 export class ClientSessions implements ISessions {
   /**
-   * The wire schema's own result bound, re-exposed for presentation plugins as
-   * injected data. Not per-connection state: the `session.search` response
-   * schema caps `items` at this constant, so every transport (fixture included)
+   * The first `session.searchStream` page size, re-exposed for presentation
+   * plugins as injected data. Not per-connection state: the Host requests at
+   * most this many hits for that page, so every transport (fixture included)
    * reports the same number.
    */
   readonly searchResultLimit = SESSION_SEARCH_RESULT_LIMIT
@@ -299,13 +306,14 @@ export class ClientSessions implements ISessions {
   }
 
   retain(target: SessionTarget, options: SessionRetainOptions): SessionReference {
-    const { source, signal } = options
+    const { source, signal, facets } = options
+    const connected = options.connection !== false
     signal?.throwIfAborted()
     if (this.closed) throw new Error('Session Controller is disposed')
     const id = this.manager.resolveTarget(target)
-    const reference = this.retainScope(id, source)
+    const reference = this.retainScope(id, source, heldFacets(facets), connected)
     try {
-      reference.attachOpening(this.manager.get(id).open(), signal)
+      reference.attachOpening(connected ? this.manager.get(id).open() : Promise.resolve(), signal)
       return reference
     } catch (error) {
       reference.release()
@@ -374,17 +382,14 @@ export class ClientSessions implements ISessions {
   }
 
   /**
-   * Search the Host's visible message-content index. Results stay
-   * request-local; the list snapshot remains the metadata authority.
-   * @param query - non-blank literal phrase.
+   * Stream ranked content search hits from the Host's index. Results stay request-local; the
+   * list snapshot remains the metadata authority.
+   * @param request - search text, archived-Session choice, and follow-up `expanded`, `seen`, and `continuation` options.
    * @param signal - cancellation for a superseded search.
-   * @returns bounded results or a business/transport error.
+   * @returns `matches` batches followed by one `done` frame.
    */
-  search(
-    query: string,
-    signal: AbortSignal,
-  ): Promise<RemoteResult<{ items: SessionSearchResultItem[]; hasMore: boolean }>> {
-    return this.manager.search(query, signal)
+  searchStream(request: SessionSearchStreamRequest, signal: AbortSignal): AsyncIterable<SessionSearchFrame> {
+    return this.manager.searchStream(request, signal)
   }
 
   /**
@@ -447,6 +452,26 @@ export class ClientSessions implements ISessions {
    * @returns the created or reused session id.
    * @throws {SessionCreateError} with the requested id.
    */
+  /**
+   * Create a Host Session with its first input, publishing the row first.
+   * @param opts - where to create, the draft or prompt, and the prompt's images.
+   * @returns the created Session id, and why its input failed when it did.
+   */
+  async createWithInput(opts: {
+    workspaceId?: WorkspaceId
+    cwd?: string
+    sessionId?: SessionId
+    agentPreset?: string
+    draft?: string
+    draftImages?: readonly EncodedImageAttachment[]
+    prompt?: string
+    images?: readonly EncodedImageAttachment[]
+  }): Promise<RemoteResult<{ sessionId: SessionId; inputError?: string }>> {
+    const result = await this.manager.createWithInput(opts)
+    if (result.ok) this.projectList()
+    return result
+  }
+
   async create(opts: {
     workspaceId?: WorkspaceId
     cwd?: string
@@ -469,6 +494,7 @@ export class ClientSessions implements ISessions {
    *   the latest completed-turn prefix), and whether to increment an
    *   inherited durable title, skipping numbers Host-listed titles already use,
    *   before resolving, plus permission to start source migration.
+   *   `onCreated` also observes a child published before Workspace attachment failed.
    * @returns the child session id.
    * @throws {SessionForkError} with the source id.
    * @throws {Error} when a requested child-title rename fails after creation.
@@ -476,6 +502,7 @@ export class ClientSessions implements ISessions {
   async fork(opts: {
     sessionId: SessionId
     atSeq?: number
+    cwd?: string
     increaseTitle?: boolean
     onCreated?: (childId: SessionId) => void
     allowMigration?: boolean
@@ -486,9 +513,17 @@ export class ClientSessions implements ISessions {
     const result = await this.manager.fork({
       sessionId: opts.sessionId,
       ...(opts.atSeq === undefined ? {} : { atSeq: SessionSeq(opts.atSeq) }),
+      ...(opts.cwd === undefined ? {} : { cwd: opts.cwd }),
       ...(opts.allowMigration === undefined ? {} : { allowMigration: opts.allowMigration }),
     })
-    if (!result.ok) throw new SessionForkError(result.error, opts.sessionId)
+    if (!result.ok) {
+      // A Workspace attachment failure still published the child, so the caller can open it.
+      if (result.error.code === 'session/workspace-attach-failed') {
+        this.projectList()
+        opts.onCreated?.(result.error.details.sessionId)
+      }
+      throw new SessionForkError(result.error, opts.sessionId)
+    }
     this.projectList()
     const childId = result.value.sessionId
     opts.onCreated?.(childId)
@@ -517,7 +552,7 @@ export class ClientSessions implements ISessions {
    */
   retainAgentScope(id: SessionId): SessionReference {
     if (this.closed) throw new Error('Session Controller is disposed')
-    return this.retainScope(id, 'gateway')
+    return this.retainScope(id, 'gateway', [], false)
   }
 
   /**
@@ -559,23 +594,25 @@ export class ClientSessions implements ISessions {
     return this.scopes.get(id)?.binding
   }
 
-  private retainScope(id: SessionId, source: SessionReferenceSource): ClientSessionReference {
+  private retainScope(
+    id: SessionId,
+    source: SessionReferenceSource,
+    facets: readonly SessionRetainFacet[],
+    connected: boolean,
+  ): ClientSessionReference {
     const record = this.scopes.get(id) ?? this.materializeScope(id)
-    const previous = record.retention
-    record.retention = Object.freeze({
-      referenceCount: previous.referenceCount + 1,
-      retainedBy: freezeRetainedBy({ ...previous.retainedBy, [source]: (previous.retainedBy[source] ?? 0) + 1 }),
-    })
+    const use = { source, facets, connected }
+    record.retention = shiftRetention(record.retention, use, 1)
     const reference = new ClientSessionReference(id, record, () => {
       if (!record.live) return
-      const count = record.retention.referenceCount - 1
-      const { [source]: sourceCount = 0, ...otherSources } = record.retention.retainedBy
-      const retainedBy = sourceCount > 1 ? { ...otherSources, [source]: sourceCount - 1 } : otherSources
-      record.retention = count === 0
-        ? EMPTY_RETAIN_INFO
-        : Object.freeze({ referenceCount: count, retainedBy: freezeRetainedBy(retainedBy) })
-      if (count === 0) this.retireScope(id, record)
-      else this.publishRetention(id)
+      const before = record.retention
+      record.retention = shiftRetention(before, use, -1)
+      if (record.retention.referenceCount === 0) {
+        this.retireScope(id, record)
+        return
+      }
+      this.publishRetention(id)
+      releaseConnectionWork(record.session, before, record.retention)
     })
     if (this.list.getSnapshot().byId[id] === undefined && this.manager.subagentAddress(id) !== undefined) {
       this.projectList()
@@ -617,6 +654,7 @@ export class ClientSessions implements ISessions {
   private materializeScope(id: SessionId): ScopeRecord {
     const { fiber, ctx } = createScope(this.rootCtx, id)
     const session = this.manager.get(id)
+    session.handleDirectory(this.list.getSnapshot().byId[id]?.cwd)
     // The Session owns its scoped dispatch point (host Agent.loopCtx mirror);
     // mint and bind are one step so a live scope record implies a bound actx.
     session.bindScope(ctx)
@@ -688,7 +726,11 @@ export class ClientSessions implements ISessions {
       }
     }
     for (const [id, record] of this.scopes) {
-      if (byId[id] !== undefined) continue
+      const row = byId[id]
+      if (row !== undefined) {
+        record.session.handleDirectory(row.cwd)
+        continue
+      }
       const address = this.manager.subagentAddress(id)
       if (address === undefined) continue
       const previous = previousById[id]

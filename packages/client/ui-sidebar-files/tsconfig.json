@@ -42,6 +42,9 @@
       "path": "../../util/workspace-path"
     },
     {
+      "path": "../../session/working-directory"
+    },
+    {
       "path": "../../api/workspace-files/tsconfig.client.json"
     },
     {
@@ -49,6 +52,9 @@
     },
     {
       "path": "../ui-context-menu"
+    },
+    {
+      "path": "../../api/session-controller/tsconfig.client.json"
     }
   ]
 }

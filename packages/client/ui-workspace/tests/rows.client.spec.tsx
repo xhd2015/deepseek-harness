@@ -7,13 +7,12 @@ import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/clie
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { allowAllAccess, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { en as commonEn } from '@deepseek-ai/dsh-client-locale/src/locales/en.ts'
-import { HoverCardGroup, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
+import { HoverCardGroup, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
 import type { RowDragProps } from '../src/client/rows/Rows.tsx'
-import {
-  ProjectRowItem as ProjectRowItemComponent, SearchResultItem, SessionNodeItem as SessionNodeItemComponent,
-} from '../src/client/rows/Rows.tsx'
+import { ProjectRowItem as ProjectRowItemComponent, SessionNodeItem as SessionNodeItemComponent } from '../src/client/rows/Rows.tsx'
+import { SearchResultItem as SearchResultItemComponent } from '../src/client/rows/SearchResultItem.tsx'
 import type { GroupNode, SearchResultNode, SessionNode } from '../src/client/tree.ts'
 import { en, zh } from '../src/client/locales.ts'
 import rowCss from '../src/client/rows/Rows.module.css'
@@ -39,6 +38,7 @@ type RowSlotName =
 type RowRenderSlot = PropsRenderSlots<RowSlotName>['renderSlot']
 type SessionNodeItemProps = ComponentProps<typeof SessionNodeItemComponent>
 type ProjectRowItemProps = ComponentProps<typeof ProjectRowItemComponent>
+type SearchResultItemProps = ComponentProps<typeof SearchResultItemComponent>
 
 const renderNoRowEntries: RowRenderSlot = () => null
 
@@ -54,23 +54,33 @@ function realDoubleClick(el: Element): void {
 }
 
 function SessionNodeItem({ renderSlot = renderNoRowEntries, onRenameRequest = () => {}, renderFactorySlot = renderMenuButton,
-  useContextMenuTarget = select => select(null), useSessionAccess = allowAllAccess.useSessionAccess, ...props }: Omit<
-    SessionNodeItemProps, 'renderSlot' | 'onRenameRequest' | 'renderFactorySlot' | 'useContextMenuTarget' | 'useSessionAccess' | 'useContextMenu'
-  > & Partial<Pick<SessionNodeItemProps, 'renderSlot' | 'onRenameRequest' | 'renderFactorySlot' | 'useContextMenuTarget' | 'useSessionAccess' | 'useContextMenu'>>) {
+  useContextMenuOpener = select => select(null), useSessionAccess = allowAllAccess.useSessionAccess, ...props }: Omit<
+    SessionNodeItemProps, 'renderSlot' | 'onRenameRequest' | 'renderFactorySlot' | 'useContextMenuOpener' | 'useSessionAccess' | 'useContextMenu'
+  > & Partial<Pick<SessionNodeItemProps, 'renderSlot' | 'onRenameRequest' | 'renderFactorySlot' | 'useContextMenuOpener' | 'useSessionAccess' | 'useContextMenu'>>) {
   return <SessionNodeItemComponent {...props} renderSlot={renderSlot} onRenameRequest={onRenameRequest}
     useContextMenu={props.useContextMenu ?? contextMenuHook()} renderFactorySlot={renderFactorySlot}
-    useContextMenuTarget={useContextMenuTarget} useSessionAccess={useSessionAccess} />
+    useContextMenuOpener={useContextMenuOpener} useSessionAccess={useSessionAccess} />
+}
+
+/** A search row as a case states it; the list-row facts it omits default to an unpinned, started Session. */
+type SearchRow = Omit<SearchResultNode, 'blank' | 'pinned' | 'updatedAt'> & Partial<Pick<SearchResultNode, 'blank' | 'pinned' | 'updatedAt'>>
+
+// Direct search-row specs render an empty hover section at time zero unless the case supplies them.
+function SearchResultItem({ renderSlot = renderNoRowEntries, now = 0, result, ...props }: Omit<SearchResultItemProps, 'renderSlot' | 'now' | 'result'>
+  & Partial<Pick<SearchResultItemProps, 'renderSlot' | 'now'>> & { result: SearchRow }) {
+  return <SearchResultItemComponent {...props} renderSlot={renderSlot} now={now}
+    result={{ blank: false, pinned: false, updatedAt: 0, ...result }} />
 }
 
 // Direct header specs hold every access answer unless the case refuses one.
 function ProjectRowItem({
   useWorkspaceAccess = allowAllAccess.useWorkspaceAccess,
-  renderFactorySlot = renderMenuButton, useContextMenuTarget = select => select(null), ...props
-}: Omit<ProjectRowItemProps, 'useWorkspaceAccess' | 'renderFactorySlot' | 'useContextMenuTarget' | 'useContextMenu'>
-  & Partial<Pick<ProjectRowItemProps, 'useWorkspaceAccess' | 'renderFactorySlot' | 'useContextMenuTarget' | 'useContextMenu'>>) {
+  renderFactorySlot = renderMenuButton, useContextMenuOpener = select => select(null), ...props
+}: Omit<ProjectRowItemProps, 'useWorkspaceAccess' | 'renderFactorySlot' | 'useContextMenuOpener' | 'useContextMenu'>
+  & Partial<Pick<ProjectRowItemProps, 'useWorkspaceAccess' | 'renderFactorySlot' | 'useContextMenuOpener' | 'useContextMenu'>>) {
   return <ProjectRowItemComponent {...props} useWorkspaceAccess={useWorkspaceAccess}
     useContextMenu={props.useContextMenu ?? contextMenuHook()} renderFactorySlot={renderFactorySlot}
-    useContextMenuTarget={useContextMenuTarget} />
+    useContextMenuOpener={useContextMenuOpener} />
 }
 
 /** Half detection reads the row rect; jsdom rects are all-zero by default. */
@@ -155,6 +165,11 @@ describe('Workspace and Session hover handoff', () => {
   })
 })
 
+/** jsdom lacks DragEvent — fireEvent builds no dataTransfer, which a Session row reads at drag end. */
+function dragEnd(row: Element, dropEffect: DataTransfer['dropEffect'] = 'none'): void {
+  fireEvent.dragEnd(row, { dataTransfer: { dropEffect } })
+}
+
 const dataTransfer = { effectAllowed: '', dropEffect: '', setData: vi.fn(), setDragImage: vi.fn() }
 
 /** jsdom lacks DragEvent — the fireEvent fallback drops clientY, so pin it on the built event. */
@@ -172,7 +187,7 @@ describe('native row drag previews', () => {
       ? <ProjectRowItem group={{
         key: 'workspace', workspaceId: wid('workspace'), cwd: '/workspace', createdAt: 0,
         label: 'Draggable row', sessionCount: 0, expanded: true, containsCurrent: false, sessions: [],
-      }} onToggle={vi.fn()} onCreate={vi.fn()} drag={drag} t={t} />
+      }} onToggle={vi.fn()} onCreate={vi.fn()} drag={{ start: drag.start, end: () => { drag.end(false) } }} t={t} />
       : <SessionNodeItem node={{
         id: sid('session'), title: 'Draggable row', blank: false, running: false,
         runningSubagentCount: 0, completed: false, failed: false, updatedAt: 0, pinned: false, archived: false,
@@ -196,11 +211,11 @@ describe('native row drag previews', () => {
   it.each(['workspace', 'session'] as const)('uses an inert offscreen %s copy without changing the source row', (kind) => {
     const { row, drag, transfer, start } = fixture(kind)
     const originalStyle = row.getAttribute('style')
-    fireEvent.dragEnd(row)
+    dragEnd(row)
     expect(drag.end).not.toHaveBeenCalled()
     const image = start()
     expect(transfer.setDragImage).toHaveBeenCalledWith(image, 65, 12)
-    expect(transfer.effectAllowed).toBe('move')
+    expect(transfer.effectAllowed).toBe(kind === 'session' ? 'copyMove' : 'move')
     expect(transfer.setData).toHaveBeenCalledWith('text/plain', kind)
     expect(drag.start).toHaveBeenCalledOnce()
     expect(image.parentElement).toBe(document.body)
@@ -229,7 +244,7 @@ describe('native row drag previews', () => {
     expect(vi.mocked(drag.start).mock.invocationCallOrder[0])
       .toBeLessThan(transfer.setDragImage.mock.invocationCallOrder[0]!)
     expect(image.isConnected).toBe(false)
-    fireEvent.dragEnd(screen.getByRole('treeitem'))
+    dragEnd(screen.getByRole('treeitem'))
     expect(drag.end).toHaveBeenCalledOnce()
   })
 
@@ -241,7 +256,7 @@ describe('native row drag previews', () => {
       runningSubagentCount: 0, completed: false, failed: false, updatedAt: 0, pinned: false, archived: true,
     }} currentId={undefined} now={0} onOpen={vi.fn()} drag={drag} t={t} />)
     expect(row.getAttribute('draggable')).toBe('false')
-    fireEvent.dragEnd(row)
+    dragEnd(row)
     expect(image.isConnected).toBe(false)
     expect(drag.end).toHaveBeenCalledOnce()
   })
@@ -252,7 +267,7 @@ describe('native row drag previews', () => {
     const second = start()
     expect(first.isConnected).toBe(false)
     expect(second.isConnected).toBe(true)
-    fireEvent.dragEnd(row)
+    dragEnd(row)
     expect(second.isConnected).toBe(false)
     expect(drag.end).toHaveBeenCalledOnce()
     const third = start()
@@ -269,20 +284,20 @@ describe('workspace browser rows', () => {
     }
     const view = render(<SessionNodeItem node={idle} currentId={undefined} now={0} onOpen={vi.fn()} t={t} />)
     // The cell is the row's first element and holds nothing while the row is
-    // idle without an occupant; the title follows it.
-    const cell = screen.getByText('Flat Session').previousElementSibling
+    // idle without an occupant; the title, whose text sits in an inner span, follows it.
+    const cell = screen.getByText('Flat Session').parentElement?.previousElementSibling
     expect(cell?.className).toMatch(/slot/)
     expect(cell?.children).toHaveLength(0)
 
     view.rerender(<SessionNodeItem node={{ ...idle, running: true }} currentId={undefined} now={0}
       onOpen={vi.fn()} t={t} />)
     // A row that gains a state dot keeps that dot in the same cell.
-    expect(screen.getByText('Flat Session').previousElementSibling?.querySelector('[data-state="ongoing"]')).toBeTruthy()
+    expect(screen.getByText('Flat Session').parentElement?.previousElementSibling?.querySelector('[data-state="ongoing"]')).toBeTruthy()
   })
 
   it('renders a selected content-search row and opens only its session', () => {
     const onOpen = vi.fn()
-    const result: SearchResultNode = {
+    const result: SearchRow = {
       id: sid('result'),
       title: 'Result title',
       workspace: 'Workspace context',
@@ -292,11 +307,12 @@ describe('workspace browser rows', () => {
       archived: false,
       snippet: 'matching message excerpt',
     }
-    render(<SearchResultItem result={result} currentId={result.id} onOpen={onOpen}
+    render(<SearchResultItem result={result} query="" currentId={result.id} onOpen={onOpen}
       onUnarchive={vi.fn()} useSessionAccess={allowAllAccess.useSessionAccess} t={t} />)
     const row = screen.getByRole('treeitem')
     expect(row.getAttribute('aria-selected')).toBe('true')
-    expect(screen.getByText('Workspace context')).toBeTruthy()
+    // A content match shows its excerpt in place of the Workspace label.
+    expect(screen.queryByText('Workspace context')).toBeNull()
     expect(screen.getByText('matching message excerpt')).toBeTruthy()
     expect(row.querySelector('[data-state="ongoing"]')).toBeTruthy()
     expect(screen.getByText('进行中')).toBeTruthy()
@@ -305,20 +321,99 @@ describe('workspace browser rows', () => {
     expect(onOpen).toHaveBeenCalledWith(result.id)
   })
 
+  it('marks query terms in the title and the Workspace label, and a title match only in the title', () => {
+    const base = { running: false, runningSubagentCount: 0, completed: false, failed: false, archived: false }
+    const marks = () => [...document.querySelectorAll('mark')].map(mark => mark.textContent)
+    // A name match marks every case-insensitive occurrence of each term; overlapping occurrences merge.
+    const named = render(<SearchResultItem query={'"Search" sea aaa'} result={{ ...base, id: sid('named'), title: 'Session SEARCH', workspace: 'research-aaaa' }}
+      currentId={undefined} onOpen={vi.fn()} onUnarchive={vi.fn()} useSessionAccess={allowAllAccess.useSessionAccess} t={t} />)
+    expect(marks()).toEqual(['SEARCH', 'search', 'aaaa'])
+    named.unmount()
+    // A title match shows the Workspace instead of an excerpt that repeats the title.
+    const titled = render(<SearchResultItem query="plan" result={{
+      ...base, id: sid('titled'), title: 'Plan review', workspace: 'Project', field: 'title', snippet: 'Plan review', highlights: [{ start: 0, end: 4 }],
+    }} currentId={undefined} onOpen={vi.fn()} onUnarchive={vi.fn()} useSessionAccess={allowAllAccess.useSessionAccess} t={t} />)
+    expect(marks()).toEqual(['Plan'])
+    expect(screen.getByText('Project')).toBeTruthy()
+    titled.unmount()
+    // Lowercasing that changes the length leaves the text unmarked rather than misplacing ranges.
+    render(<SearchResultItem query="izmir" result={{ ...base, id: sid('dotted'), title: 'İzmir notes', workspace: 'Project' }}
+      currentId={undefined} onOpen={vi.fn()} onUnarchive={vi.fn()} useSessionAccess={allowAllAccess.useSessionAccess} t={t} />)
+    expect(marks()).toEqual([])
+    expect(screen.getByText('İzmir notes')).toBeTruthy()
+  })
+
+  it('starts a shortened excerpt lead on a whole character', () => {
+    // The match sits 16 units after the emoji's second half, so the lead would otherwise start inside the emoji.
+    const snippet = '📄This documents needle.'
+    const start = snippet.indexOf('needle')
+    render(<SearchResultItem query="" currentId={undefined} onOpen={vi.fn()} onUnarchive={vi.fn()}
+      useSessionAccess={allowAllAccess.useSessionAccess} t={t} result={{
+        id: sid('emoji'), title: 'Docs', workspace: 'Project', running: false, runningSubagentCount: 0,
+        completed: false, failed: false, archived: false, field: 'response',
+        snippet, highlights: [{ start, end: start + 'needle'.length }],
+      }} />)
+    expect(start - 16).toBe(1)
+    expect(screen.getByText('needle', { selector: 'mark' }).parentElement?.textContent).toBe(snippet)
+  })
+
+  it('decodes a tool-call excerpt as a whole when a match starts inside an escape', () => {
+    // The stored argument escapes each path backslash, and the match begins on the second backslash of an escape.
+    render(<SearchResultItem query="" currentId={undefined} onOpen={vi.fn()} onUnarchive={vi.fn()}
+      useSessionAccess={allowAllAccess.useSessionAccess} t={t} result={{
+        id: sid('path'), title: 'Paths', workspace: 'Project', running: false, runningSubagentCount: 0,
+        completed: false, failed: false, archived: false, field: 'tool-call',
+        snippet: '{"command":"cat C:\\\\new\\\\test.txt  \\n  done"}', highlights: [{ start: 19, end: 23 }],
+      }} />)
+    const mark = screen.getByText('\\new', { selector: 'mark' })
+    expect(mark.parentElement?.textContent).toBe('…command":"cat C:\\new\\test.txt done"}')
+  })
+
+  it('drops a leading Markdown marker from the title and decodes JSON escapes only in tool-call excerpts', () => {
+    const base = { workspace: 'Project', running: false, runningSubagentCount: 0, completed: false, failed: false, archived: false }
+    const row = (result: SearchRow) => render(<SearchResultItem result={result} query="" currentId={undefined} onOpen={vi.fn()}
+      onUnarchive={vi.fn()} useSessionAccess={allowAllAccess.useSessionAccess} t={t} />)
+    // Tool arguments are stored as JSON text, so the excerpt carries its escape sequences.
+    const call = row({
+      ...base, id: sid('call'), title: '## Fix foo__bar `lookup`', field: 'tool-call',
+      snippet: '{"command":"grep \\"Stra\\u00dfe\\"\\n  done\\\\x"}', highlights: [{ start: 19, end: 30 }],
+    })
+    expect(screen.getByText('Fix foo__bar `lookup`')).toBeTruthy()
+    expect(screen.getByText('Straße', { selector: 'mark' }).parentElement?.textContent).toBe('…command":"grep "Straße" done\\x"}')
+    call.unmount()
+    // Prompts, responses, and thinking store plain text: a backslash is part of what was written.
+    const path = 'C:\\new\\test and \\theta'
+    row({ ...base, id: sid('prompt'), title: 'Paths', field: 'prompt', snippet: path, highlights: [{ start: 3, end: 6 }] })
+    expect(screen.getByText('new', { selector: 'mark' }).parentElement?.textContent).toBe(path)
+  })
+
+  it('opens a shortened excerpt on the matched phrase instead of an earlier stray term', () => {
+    const snippet = 'ran pnpm run desktop:dev and it failed. Output: ERR_PNPM_NO_SCRIPT Missing script: desktop:dev'
+    const at = (text: string, from = 0) => ({ start: snippet.indexOf(text, from), end: snippet.indexOf(text, from) + text.length })
+    render(<SearchResultItem query="" currentId={undefined} onOpen={vi.fn()} onUnarchive={vi.fn()}
+      useSessionAccess={allowAllAccess.useSessionAccess} t={t} result={{
+        id: sid('phrase'), title: 'Startup', workspace: 'Project', running: false, runningSubagentCount: 0,
+        completed: false, failed: false, archived: false, field: 'prompt', snippet,
+        highlights: [at('desktop:dev'), at('Missing'), at('script'), at('desktop:dev', 60)],
+      }} />)
+    expect(screen.getByText('Missing', { selector: 'mark' }).parentElement?.textContent)
+      .toBe('…_PNPM_NO_SCRIPT Missing script: desktop:dev')
+  })
+
   it('withholds the search-result restore control while the Session access excludes unarchiving', () => {
-    const result: SearchResultNode = {
+    const result: SearchRow = {
       id: sid('archived-result'), title: 'Archived', workspace: 'Project',
       running: false, runningSubagentCount: 0, completed: false, failed: false, archived: true,
     }
     const denied = vi.fn(() => false)
-    const view = render(<SearchResultItem result={result} currentId={undefined}
+    const view = render(<SearchResultItem result={result} query="" currentId={undefined}
       onOpen={vi.fn()} onUnarchive={vi.fn()} useSessionAccess={denied} t={t} />)
     expect(denied).toHaveBeenCalledWith(result.id, 'workspace/unarchiveSession')
     expect(view.queryByRole('button', { name: zh['menu.unarchiveSession'] })).toBeNull()
     cleanup()
     // The allowed answer renders the same verb.
     const allowed = vi.fn(() => true)
-    const restored = render(<SearchResultItem result={result} currentId={undefined}
+    const restored = render(<SearchResultItem result={result} query="" currentId={undefined}
       onOpen={vi.fn()} onUnarchive={vi.fn()} useSessionAccess={allowed} t={t} />)
     expect(restored.getByRole('button', { name: zh['menu.unarchiveSession'] })).toBeTruthy()
   })
@@ -328,11 +423,11 @@ describe('workspace browser rows', () => {
     ['plan-review', '计划待审'],
     ['question', '等待回答'],
   ] as const)('shows %s ahead of running in search results', (pendingInteraction, label) => {
-    const result: SearchResultNode = {
+    const result: SearchRow = {
       id: sid(pendingInteraction), title: 'Needs input', workspace: 'Project',
       pendingInteraction, running: true, runningSubagentCount: 0, completed: false, failed: false, archived: false,
     }
-    render(<SearchResultItem result={result} currentId={undefined}
+    render(<SearchResultItem result={result} query="" currentId={undefined}
       onOpen={vi.fn()} onUnarchive={vi.fn()} useSessionAccess={allowAllAccess.useSessionAccess} t={t} />)
     const row = screen.getByRole('treeitem')
     expect(row.querySelector('[data-state="warning"]')).toBeTruthy()
@@ -359,6 +454,33 @@ describe('workspace browser rows', () => {
     expect(onToggle).not.toHaveBeenCalled()
     fireEvent.click(screen.getByText('Project'))
     expect(onToggle).toHaveBeenCalledOnce()
+  })
+
+  it('marks a folded project holding the open Session and no other fold', () => {
+    const group: GroupNode = {
+      key: 'project', workspaceId: wid('project'), cwd: '/projects/project', createdAt: 0, label: 'Project',
+      sessionCount: 1, expanded: false, containsCurrent: true, sessions: [],
+    }
+    const view = render(<ProjectRowItem group={group} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
+    const folded = screen.getByRole('treeitem')
+    expect(folded.getAttribute('aria-expanded')).toBe('false')
+    expect(folded.getAttribute('aria-current')).toBe('true')
+    expect(folded.querySelector('[class*="folderActive"]')).not.toBeNull()
+    expect(folded.className).toContain('projectRowCurrent')
+
+    // Open, the row keeps the current marker but drops the folded-only accent.
+    view.rerender(<ProjectRowItem group={{ ...group, expanded: true }} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
+    const open = screen.getByRole('treeitem')
+    expect(open.getAttribute('aria-current')).toBe('true')
+    expect(open.className).not.toContain('projectRowCurrent')
+
+    view.rerender(
+      <ProjectRowItem group={{ ...group, containsCurrent: false }} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />,
+    )
+    const other = screen.getByRole('treeitem')
+    expect(other.getAttribute('aria-current')).toBeNull()
+    expect(other.querySelector('[class*="folderActive"]')).toBeNull()
+    expect(other.className).not.toContain('projectRowCurrent')
   })
 
   it('renders and opens a selected running Session row', () => {
@@ -398,165 +520,90 @@ describe('workspace browser rows', () => {
   })
 
   it('marquees a clipped session title at a constant speed while the row is hovered', () => {
-    vi.useFakeTimers()
-    // jsdom implements no matchMedia; the stub answers the reduced-motion probe.
-    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })))
-    try {
-      const node: SessionNode = {
-        id: sid('clipped'), title: 'A Session Title Long Enough To Be Clipped (1)', blank: false,
-        running: false, runningSubagentCount: 0, completed: false, failed: false, updatedAt: 0,
-        pinned: false, archived: false,
-      }
-      render(
-        <SessionNodeItem node={node} currentId={undefined} now={0} onOpen={vi.fn()} t={t} />,
-      )
-      const row = screen.getByRole('treeitem')
-      const title = screen.getByText(node.title)
-      // jsdom lays out nothing: the title's clipped geometry is stated outright.
-      const geometry = (scrollWidth: number, clientWidth: number): void => {
-        Object.defineProperty(title, 'scrollWidth', { value: scrollWidth, configurable: true })
-        Object.defineProperty(title, 'clientWidth', { value: clientWidth, configurable: true })
-      }
-
-      geometry(320, 180)
-      const touch = new Event('pointerover', { bubbles: true })
-      Object.defineProperty(touch, 'pointerType', { value: 'touch' })
-      fireEvent(row, touch)
-      vi.advanceTimersByTime(1000)
-      expect(title.scrollLeft).toBe(0)
-      fireEvent.pointerEnter(row)
-      // The first frame only records the clock; travel begins on the second.
-      vi.advanceTimersByTime(16)
-      expect(title.scrollLeft).toBe(0)
-      expect(title.hasAttribute('data-scrolled')).toBe(false)
-      expect(title.hasAttribute('data-clipped')).toBe(true)
-      // Constant 30px/s: 1600ms of frames crawl 48px, and the moved title
-      // publishes both fade-mask hooks — off its start, short of its far edge.
-      vi.advanceTimersByTime(1600)
-      expect(title.scrollLeft).toBeCloseTo(48, 5)
-      expect(title.hasAttribute('data-scrolled')).toBe(true)
-      expect(title.hasAttribute('data-clipped')).toBe(true)
-      // The crawl clamps at the far edge and rests there under the pointer;
-      // the right fade lifts so the final character reads at full strength.
-      vi.advanceTimersByTime(10_000)
-      expect(title.scrollLeft).toBe(140)
-      expect(title.hasAttribute('data-clipped')).toBe(false)
-      fireEvent.pointerLeave(row)
-      expect(title.scrollLeft).toBe(0)
-      expect(title.hasAttribute('data-scrolled')).toBe(false)
-      expect(title.hasAttribute('data-clipped')).toBe(false)
-
-      // A title that fits has no scroll range: hovering leaves it at its start.
-      geometry(180, 180)
-      fireEvent.pointerEnter(row)
-      vi.advanceTimersByTime(1000)
-      expect(title.scrollLeft).toBe(0)
-      fireEvent.pointerLeave(row)
-
-      // Overflow at the 8px jitter threshold also stays put.
-      geometry(188, 180)
-      fireEvent.pointerEnter(row)
-      vi.advanceTimersByTime(1000)
-      expect(title.scrollLeft).toBe(0)
-      fireEvent.pointerLeave(row)
-
-      // One pixel past the threshold crawls to its 9px extent.
-      geometry(189, 180)
-      fireEvent.pointerEnter(row)
-      vi.advanceTimersByTime(1000)
-      expect(title.scrollLeft).toBe(9)
-    } finally {
-      vi.useRealTimers()
-      vi.unstubAllGlobals()
+    const node: SessionNode = {
+      id: sid('clipped'), title: 'A Session Title Long Enough To Be Clipped (1)', blank: false,
+      running: false, runningSubagentCount: 0, completed: false, failed: false, updatedAt: 0,
+      pinned: false, archived: false,
     }
+    render(
+      <SessionNodeItem node={node} currentId={undefined} now={0} onOpen={vi.fn()} t={t} />,
+    )
+    const row = screen.getByRole('treeitem')
+    // The title text sits in the span that travels; its parent clips it.
+    const title = screen.getByText(node.title).parentElement as HTMLElement
+    // jsdom lays out nothing: the title's clipped geometry is stated outright.
+    const geometry = (scrollWidth: number, clientWidth: number): void => {
+      Object.defineProperty(title, 'scrollWidth', { value: scrollWidth, configurable: true })
+      Object.defineProperty(title, 'clientWidth', { value: clientWidth, configurable: true })
+    }
+    const marquee = (): (string | undefined)[] =>
+      [title.dataset.marquee, title.style.getPropertyValue('--dsh-marquee-range'), title.style.getPropertyValue('--dsh-marquee-duration')]
+
+    geometry(320, 180)
+    const touch = new Event('pointerover', { bubbles: true })
+    Object.defineProperty(touch, 'pointerType', { value: 'touch' })
+    fireEvent(row, touch)
+    expect(marquee()).toEqual([undefined, '', ''])
+    // Constant 30px/s: the stylesheet travels the 140px overflow in 4667ms.
+    fireEvent.pointerEnter(row)
+    expect(marquee()).toEqual(['', '140px', '4667ms'])
+    // Leaving returns the title to its start in one step.
+    fireEvent.pointerLeave(row)
+    expect(marquee()).toEqual([undefined, '', ''])
+
+    // A title that fits has nothing to travel: hovering leaves it at rest.
+    geometry(180, 180)
+    fireEvent.pointerEnter(row)
+    expect(marquee()).toEqual([undefined, '', ''])
+    fireEvent.pointerLeave(row)
+
+    // Overflow at the 8px jitter threshold also stays put.
+    geometry(188, 180)
+    fireEvent.pointerEnter(row)
+    expect(marquee()).toEqual([undefined, '', ''])
+    fireEvent.pointerLeave(row)
+
+    // One pixel past the threshold travels its 9px extent.
+    geometry(189, 180)
+    fireEvent.pointerEnter(row)
+    expect(marquee()).toEqual(['', '9px', '300ms'])
   })
 
-  it('continues a title crawl while its context menu owns the hover highlight', () => {
-    vi.useFakeTimers()
-    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })))
-    try {
-      const node: SessionNode = { id: sid('context-crawl'), title: 'A long Session title', blank: false,
-        running: false, runningSubagentCount: 0, completed: false, failed: false, updatedAt: 0, pinned: false, archived: false }
-      const props = { node, currentId: undefined, now: 0, onOpen: vi.fn(), t }
-      const view = render(<SessionNodeItem {...props} />)
-      const row = screen.getByRole('treeitem')
-      const title = screen.getByText(node.title)
-      Object.defineProperty(title, 'scrollWidth', { value: 400, configurable: true })
-      Object.defineProperty(title, 'clientWidth', { value: 160, configurable: true })
-      fireEvent.pointerEnter(row)
-      vi.advanceTimersByTime(1616)
-      expect(title.scrollLeft).toBeCloseTo(48)
-      view.rerender(<SessionNodeItem {...props} useContextMenuTarget={select => select({ kind: 'session',
-        value: { sessionId: node.id, displayTitle: node.title } })} />)
-      fireEvent.pointerLeave(row)
-      vi.advanceTimersByTime(1600)
-      expect(title.scrollLeft).toBeCloseTo(96)
-      view.rerender(<SessionNodeItem {...props} />)
-      expect(title.scrollLeft).toBe(0)
-    } finally { vi.useRealTimers(); vi.unstubAllGlobals() }
+  it('keeps a title marqueed while its context menu owns the hover highlight', () => {
+    const node: SessionNode = { id: sid('context-crawl'), title: 'A long Session title', blank: false,
+      running: false, runningSubagentCount: 0, completed: false, failed: false, updatedAt: 0, pinned: false, archived: false }
+    const openMenu = vi.fn()
+    const props = { node, currentId: undefined, now: 0, onOpen: vi.fn(), t, useContextMenu: contextMenuHook(openMenu) }
+    const view = render(<SessionNodeItem {...props} />)
+    const row = screen.getByRole('treeitem')
+    const title = screen.getByText(node.title).parentElement as HTMLElement
+    Object.defineProperty(title, 'scrollWidth', { value: 400, configurable: true })
+    Object.defineProperty(title, 'clientWidth', { value: 160, configurable: true })
+    fireEvent.pointerEnter(row)
+    expect(title.style.getPropertyValue('--dsh-marquee-range')).toBe('240px')
+    fireEvent.contextMenu(row, { clientX: 10, clientY: 10 })
+    const opener = openMenu.mock.lastCall?.[2] as string
+    view.rerender(<SessionNodeItem {...props} useContextMenuOpener={select => select(opener)} />)
+    fireEvent.pointerLeave(row)
+    expect(title.hasAttribute('data-marquee')).toBe(true)
+    view.rerender(<SessionNodeItem {...props} />)
+    expect(title.hasAttribute('data-marquee')).toBe(false)
   })
 
-  it('jumps a clipped title to its far edge under reduced motion', () => {
-    vi.stubGlobal('matchMedia', vi.fn((query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)' })))
-    try {
-      const node: SessionNode = {
-        id: sid('reduced-motion'), title: 'A Session Title Long Enough To Be Clipped (1)', blank: false,
-        running: false, runningSubagentCount: 0, completed: false, failed: false, updatedAt: 0,
-        pinned: false, archived: false,
-      }
-      render(
-        <SessionNodeItem node={node} currentId={undefined} now={0} onOpen={vi.fn()} t={t} />,
-      )
-      const row = screen.getByRole('treeitem')
-      const title = screen.getByText(node.title)
-      Object.defineProperty(title, 'scrollWidth', { value: 320, configurable: true })
-      Object.defineProperty(title, 'clientWidth', { value: 180, configurable: true })
-
-      fireEvent.pointerEnter(row)
-      expect(title.scrollLeft).toBe(140)
-      expect(title.hasAttribute('data-scrolled')).toBe(true)
-      expect(title.hasAttribute('data-clipped')).toBe(false)
-      fireEvent.pointerLeave(row)
-      expect(title.scrollLeft).toBe(0)
-      expect(title.hasAttribute('data-scrolled')).toBe(false)
-    } finally {
-      vi.unstubAllGlobals()
-    }
-  })
-
-  it('returns a marqueed title to its start in one step and cancels the crawl', () => {
-    vi.useFakeTimers()
-    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })))
-    try {
-      const node: SessionNode = {
-        id: sid('instant-return'), title: 'A Session Title Long Enough To Be Clipped (1)', blank: false,
-        running: false, runningSubagentCount: 0, completed: false, failed: false, updatedAt: 0,
-        pinned: false, archived: false,
-      }
-      render(
-        <SessionNodeItem node={node} currentId={undefined} now={0} onOpen={vi.fn()} t={t} />,
-      )
-      const row = screen.getByRole('treeitem')
-      const title = screen.getByText(node.title)
-      Object.defineProperty(title, 'scrollWidth', { value: 320, configurable: true })
-      Object.defineProperty(title, 'clientWidth', { value: 180, configurable: true })
-      const scrollTo = vi.fn()
-      Object.defineProperty(title, 'scrollTo', { value: scrollTo, configurable: true })
-
-      fireEvent.pointerEnter(row)
-      vi.advanceTimersByTime(160)
-      fireEvent.pointerLeave(row)
-      // Browsers receive the explicit instant behavior so mid-crawl positions
-      // never ease; the return is one step.
-      expect(scrollTo).toHaveBeenLastCalledWith({ left: 0, behavior: 'instant' })
-      // Leaving cancels the crawl rather than letting it finish under the mask.
-      const settled = scrollTo.mock.calls.length
-      vi.advanceTimersByTime(1000)
-      expect(scrollTo.mock.calls.length).toBe(settled)
-    } finally {
-      vi.useRealTimers()
-      vi.unstubAllGlobals()
-    }
+  it('pins its hover affordances only for a menu this row opened', () => {
+    const node: SessionNode = { id: sid('own-menu'), title: 'Own menu', blank: false,
+      running: false, runningSubagentCount: 0, completed: false, failed: false, updatedAt: 0, pinned: false, archived: false }
+    const openMenu = vi.fn()
+    const props = { node, currentId: undefined, now: 0, onOpen: vi.fn(), t, useContextMenu: contextMenuHook(openMenu) }
+    const view = render(<SessionNodeItem {...props} />)
+    const row = screen.getByRole('treeitem')
+    fireEvent.contextMenu(row, { clientX: 10, clientY: 10 })
+    const opener = openMenu.mock.lastCall?.[2] as string
+    // The conversation title opens a menu for the same Session under its own opener.
+    view.rerender(<SessionNodeItem {...props} useContextMenuOpener={select => select('conversation-title')} />)
+    expect(row.className).not.toContain(rowCss.menuOpen)
+    view.rerender(<SessionNodeItem {...props} useContextMenuOpener={select => select(opener)} />)
+    expect(row.className).toContain(rowCss.menuOpen)
   })
 
   it('shows the green unread dot only on an unread session (live activity wins the slot)', () => {
@@ -672,6 +719,7 @@ describe('workspace browser rows', () => {
 
   it('shows the green unread dot on an unread search result row', () => {
     render(<SearchResultItem
+      query=""
       result={{
         id: sid('result'), title: 'Done', workspace: 'Workspace', running: false,
         runningSubagentCount: 0, completed: true, failed: false, archived: false,
@@ -693,13 +741,18 @@ describe('workspace browser rows', () => {
     const view = render(<ProjectRowItem group={group} onToggle={onToggle} onCreate={vi.fn()}
       useContextMenu={contextMenuHook(openMenu)} renderFactorySlot={renderFactorySlot} t={t} />)
     fireEvent.contextMenu(screen.getByRole('treeitem'), { clientX: 36, clientY: 48 })
-    expect(openMenu).toHaveBeenLastCalledWith(target, { x: 36, y: 48 })
+    expect(openMenu).toHaveBeenLastCalledWith(target, { x: 36, y: 48 }, expect.any(String))
+    const opener = openMenu.mock.lastCall?.[2] as string
     expect(renderFactorySlot).toHaveBeenLastCalledWith('contextMenu.button', {
-      target, label: '工作区“Project”的操作', className: rowCss.iconButton,
+      target, label: '工作区“Project”的操作', size: 'row', opener,
     })
     expect(onToggle).not.toHaveBeenCalled()
+    // A menu for the same Workspace opened by another element leaves the row unchanged.
     view.rerender(<ProjectRowItem group={group} onToggle={onToggle} onCreate={vi.fn()} t={t}
-      useContextMenuTarget={select => select(target)} />)
+      useContextMenuOpener={select => select('elsewhere')} />)
+    expect(screen.getByRole('treeitem').className).not.toContain(rowCss.menuOpen)
+    view.rerender(<ProjectRowItem group={group} onToggle={onToggle} onCreate={vi.fn()} t={t}
+      useContextMenuOpener={select => select(opener)} />)
     expect(screen.getByRole('treeitem').className).toContain(rowCss.menuOpen)
   })
 
@@ -761,7 +814,14 @@ describe('workspace browser rows', () => {
       onRenameRequest={onRenameRequest} useSessionAccess={useSessionAccess} t={t} />)
     expect(useSessionAccess).toHaveBeenCalledWith(sid('s1'), 'session/rename')
     expect(useSessionAccess).toHaveBeenCalledWith(sid('s1'), 'workspace/insertSessionBefore')
-    expect(screen.getByRole('treeitem').getAttribute('draggable')).toBe('false')
+    // Without reorder access the row still drags its Session to other drop targets, as a copy only.
+    expect(screen.getByRole('treeitem').getAttribute('draggable')).toBe('true')
+    const transfer = { effectAllowed: '', setData: vi.fn(), setDragImage: vi.fn() }
+    fireEvent.dragStart(screen.getByRole('treeitem'), { dataTransfer: transfer })
+    expect(transfer.effectAllowed).toBe('copy')
+    expect(transfer.setData.mock.calls).toEqual([['application/x-dsh-session', 's1']])
+    expect(drag.start).not.toHaveBeenCalled()
+    dragEnd(screen.getByRole('treeitem'))
     fireEvent.doubleClick(screen.getByText('One'))
     expect(onRenameRequest).not.toHaveBeenCalled()
 
@@ -992,9 +1052,9 @@ describe('workspace browser rows', () => {
     render(<SessionNodeItem node={node} currentId={sid('other')} now={0} onOpen={onOpen}
       useContextMenu={contextMenuHook(openMenu)} renderFactorySlot={renderFactorySlot} t={t} />)
     fireEvent.contextMenu(screen.getByRole('treeitem'), { clientX: 31, clientY: 47 })
-    expect(openMenu).toHaveBeenLastCalledWith(target, { x: 31, y: 47 })
+    expect(openMenu).toHaveBeenLastCalledWith(target, { x: 31, y: 47 }, expect.any(String))
     expect(renderFactorySlot).toHaveBeenLastCalledWith('contextMenu.button', {
-      target, label: '会话“One”的操作', className: rowCss.iconButton,
+      target, label: '会话“One”的操作', size: 'row', opener: openMenu.mock.lastCall?.[2] as string,
     })
     expect(onOpen).not.toHaveBeenCalled()
     cleanup()
@@ -1118,7 +1178,10 @@ describe('workspace browser rows', () => {
         id: sid('s1'), title: 'Hovered', blank: false, running: true,
         runningSubagentCount: 0, completed: false, failed: false, updatedAt: 0, pinned: false, archived: false,
       }
-      const view = render(<SessionNodeItem node={node} currentId={undefined} now={60_000} onOpen={vi.fn()} t={t} />)
+      const openMenu = vi.fn()
+      const useContextMenu = contextMenuHook(openMenu)
+      const view = render(<SessionNodeItem node={node} currentId={undefined} now={60_000} onOpen={vi.fn()} t={t}
+        useContextMenu={useContextMenu} />)
       const wrapper = screen.getByRole('treeitem').parentElement as HTMLElement
       fireEvent.pointerEnter(wrapper)
       act(() => { vi.advanceTimersByTime(800) })
@@ -1128,8 +1191,10 @@ describe('workspace browser rows', () => {
       expect(screen.getAllByText('进行中')).toHaveLength(2)
       fireEvent.pointerLeave(wrapper)
       // Menu open (disabled=true) suppresses the card for the same hover.
+      fireEvent.contextMenu(screen.getByRole('treeitem'), { clientX: 10, clientY: 10 })
+      const opener = openMenu.mock.lastCall?.[2] as string
       view.rerender(<SessionNodeItem node={node} currentId={undefined} now={60_000} onOpen={vi.fn()} t={t}
-        useContextMenuTarget={select => select({ kind: 'session', value: { sessionId: node.id, displayTitle: node.title } })} />)
+        useContextMenu={useContextMenu} useContextMenuOpener={select => select(opener)} />)
       fireEvent.pointerEnter(wrapper)
       act(() => { vi.advanceTimersByTime(1000) })
       expect(screen.queryByText('1分钟前')).toBeNull()
@@ -1152,7 +1217,7 @@ describe('workspace browser rows', () => {
       }
       const view = render(<SessionNodeItem node={node} currentId={undefined} now={0} onOpen={vi.fn()} t={t} />)
       const row = screen.getByRole('treeitem')
-      const title = screen.getByText('Needs input')
+      const title = screen.getByText('Needs input').parentElement as HTMLElement
       expect(row.querySelector('[data-state="warning"]')).toBeTruthy()
       expect(row.querySelector('[data-state="ongoing"]')).toBeNull()
       expect(row.textContent).toContain(label)
@@ -1188,7 +1253,7 @@ describe('workspace browser rows', () => {
     }
     render(<SessionNodeItem node={node} currentId={undefined} now={0} onOpen={vi.fn()} t={tEn} />)
     const row = screen.getByRole('treeitem')
-    expect(screen.getByText('Needs input').nextElementSibling?.textContent).toBe(compactLabel)
+    expect(screen.getByText('Needs input').parentElement?.nextElementSibling?.textContent).toBe(compactLabel)
     expect(screen.getByText(compactLabel).getAttribute('aria-hidden')).toBe('true')
     expect(row.textContent).not.toContain('now')
   })
@@ -1271,8 +1336,12 @@ describe('workspace browser rows', () => {
     fireEvent.drop(row, { dataTransfer })
     expect(inactive.hover).not.toHaveBeenCalled()
     expect(inactive.drop).not.toHaveBeenCalled()
-    fireEvent.dragEnd(row)
-    expect(inactive.end).toHaveBeenCalledOnce()
+    dragEnd(row)
+    expect(inactive.end).toHaveBeenCalledExactlyOnceWith(false)
+    // A copy accepted by another drop target tells the owner to discard the marker.
+    fireEvent.dragStart(row, { dataTransfer })
+    dragEnd(row, 'copy')
+    expect(inactive.end).toHaveBeenLastCalledWith(true)
 
     const active = dragProps({ active: true, marker: 'before' })
     rerender(
@@ -1319,8 +1388,8 @@ describe('workspace browser rows', () => {
     }} currentId={undefined} now={0} onOpen={vi.fn()} drag={drag} t={t} />)
     const row = screen.getByRole('treeitem')
     expect(row.getAttribute('draggable')).toBe('false')
-    fireEvent.dragEnd(row.firstElementChild!)
-    fireEvent.dragEnd(row)
+    dragEnd(row.firstElementChild!)
+    dragEnd(row)
     expect(drag.end).not.toHaveBeenCalled()
   })
 
@@ -1371,7 +1440,7 @@ describe('workspace browser rows', () => {
     render(<SessionNodeItem node={node} currentId={undefined} now={0} onOpen={onOpen}
       onRenameRequest={onRenameRequest} t={t} />)
     const title = screen.getByText('Named')
-    // macOS delivers only the second press of a window-activating pair.
+    // A shell that withholds the activating press delivers only the second one.
     fireEvent.mouseDown(title, { detail: 2 })
     fireEvent.click(title, { detail: 2 })
     fireEvent.doubleClick(title)
@@ -1392,12 +1461,52 @@ describe('workspace browser rows', () => {
     expect(onRenameRequest).toHaveBeenCalledOnce()
   })
 
+  it('shows the list row hover card on a search result', () => {
+    vi.useFakeTimers()
+    try {
+      const hover = vi.fn((name: RowSlotName, _props: unknown) => name === 'sidebar.session.row.hover' ? <span>Scheduled section</span> : null)
+      render(<SearchResultItem query="" currentId={undefined} onOpen={vi.fn()} onUnarchive={vi.fn()}
+        useSessionAccess={allowAllAccess.useSessionAccess} t={t} now={60_000} home="/Users/me"
+        renderSlot={hover as RowRenderSlot} result={{
+          id: sid('hovered'), title: 'Hovered result', workspace: 'Project', running: true, runningSubagentCount: 0,
+          completed: false, failed: false, archived: false, updatedAt: 0, cwd: '/Users/me/Project', snippet: 'excerpt',
+        }} />)
+      fireEvent.pointerEnter(screen.getByRole('treeitem').parentElement as HTMLElement)
+      act(() => { vi.advanceTimersByTime(800) })
+      // The same full title, home-relative path, relative time, Session section, and live status as a list row.
+      expect(screen.getAllByText('Hovered result')).toHaveLength(2)
+      expect(screen.getByText('~/Project')).toBeTruthy()
+      expect(screen.getByText('Scheduled section')).toBeTruthy()
+      expect(hover).toHaveBeenCalledWith('sidebar.session.row.hover', { sessionId: sid('hovered') })
+      expect(screen.getAllByText('进行中')).toHaveLength(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('copies no title from an untitled search result hover card', () => {
+    vi.useFakeTimers()
+    try {
+      render(<SearchResultItem query="" currentId={undefined} onOpen={vi.fn()} onUnarchive={vi.fn()}
+        useSessionAccess={allowAllAccess.useSessionAccess} t={t} result={{
+          id: sid('untitled'), title: '', workspace: 'Project', running: false, runningSubagentCount: 0,
+          completed: false, failed: false, archived: false,
+        }} />)
+      fireEvent.pointerEnter(screen.getByRole('treeitem').parentElement as HTMLElement)
+      act(() => { vi.advanceTimersByTime(800) })
+      expect(screen.getAllByText('未命名')).toHaveLength(2)
+      expect(screen.queryByRole('button', { name: '复制' })).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('flags an archived content-search result', () => {
-    const result: SearchResultNode = {
+    const result: SearchRow = {
       id: sid('result'), title: 'Old result', workspace: 'Workspace context',
       running: false, runningSubagentCount: 0, completed: false, failed: false, archived: true,
     }
-    render(<SearchResultItem result={result} currentId={undefined}
+    render(<SearchResultItem result={result} query="" currentId={undefined}
       onOpen={vi.fn()} onUnarchive={vi.fn()} useSessionAccess={allowAllAccess.useSessionAccess} t={t} />)
     const row = screen.getByRole('treeitem')
     expect(row.className).toMatch(/archived/)
@@ -1565,10 +1674,10 @@ it.each([['未命名', t], ['Untitled', tEn]])('labels unnamed history as %s', (
 })
 
 it.each([['未命名', t], ['Untitled', tEn]])('labels unnamed search results as %s', (label, translate) => {
-  const result: SearchResultNode = { id: sid('unnamed-search'), title: '', workspace: 'Project',
+  const result: SearchRow = { id: sid('unnamed-search'), title: '', workspace: 'Project',
     running: false, runningSubagentCount: 0, completed: false, failed: false, archived: false }
   const onOpen = vi.fn()
-  render(<SearchResultItem result={result} currentId={undefined} onOpen={onOpen}
+  render(<SearchResultItem result={result} query="" currentId={undefined} onOpen={onOpen}
     onUnarchive={vi.fn()} useSessionAccess={allowAllAccess.useSessionAccess} t={translate} />)
   fireEvent.click(screen.getByText(label))
   expect(onOpen).toHaveBeenCalledWith(result.id)

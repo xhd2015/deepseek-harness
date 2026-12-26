@@ -11,7 +11,7 @@ async function setup(config: Config = {}, initialization?: string) {
   const cwd = await mkdtemp(join(tmpdir(), 'dsh-ptc-initialization-'))
   const ctx = new Context()
   onTestFinished(async () => { await ctx.fiber.dispose(); await rm(cwd, { recursive: true, force: true }) })
-  const { runtime } = await mountRuntime(ctx, { executionMode: 'persistent-in-memory', replScoped: false, ...config })
+  const { runtime } = await mountRuntime(ctx, config)
   if (initialization !== undefined) onTestFinished(runtime.registerEnvironmentInitializer(initialization))
   const owner = {}
   const run = (program: string, options: Partial<PtcRunRequest> = {}) =>
@@ -75,15 +75,8 @@ describe('Node environment initialization', () => {
     expect((await run('helper.count')).value).toBe(1)
   })
 
-  it('keeps user source locations independent of initialization lines', async () => {
-    const { run } = await setup({}, '\n\n\nglobalThis.ready = true')
-    const result = await run('throw new Error("program failure")')
-    expect(result.error?.kind).toBe('exception')
-    expect(result.error?.message).toContain('ptc-repl:1:7')
-  })
-
   it('keeps scoped REPL source locations independent of initialization, which takes the first program number', async () => {
-    const { run, cwd } = await setup({ replScoped: true }, '\n\n\nglobalThis.ready = true')
+    const { run, cwd } = await setup({}, '\n\n\nglobalThis.ready = true')
     const result = await run('throw new Error("program failure")')
     expect(result.error?.kind).toBe('exception')
     expect(result.error?.message).toContain(`${join(cwd, '.ptc-repl-2.js')}:1:7`)
@@ -154,20 +147,22 @@ describe('Node environment initialization', () => {
     }
   })
 
-  it('shares output accounting and initializes again after output overflow', async () => {
+  it('shares output accounting while preserving initialized state after truncation', async () => {
     const { run } = await setup({ maxOutputBytes: 256 }, 'globalThis.resource = 42; inspect("x".repeat(120))')
     const result = await run('inspect("y".repeat(120)); "z".repeat(50)')
-    expect(result.error?.kind).toBe('output-limit')
+    expect(result.error).toBeUndefined()
+    expect(result.outputTruncated).toBe(true)
     expect(result.output[0]?.type === 'text' ? result.output[0].text : undefined).toBe('x'.repeat(120) + '\n')
-    expect(result.error?.message).toContain('retained variables were cleared')
-    expect((await run('resource')).value).toBe(42)
+    expect(result.value).toBe('z'.repeat(50))
+    expect(await run('resource')).toMatchObject({ value: 42, output: [] })
   })
 
-  it('does not start the program after initialization exhausts captured output', async () => {
+  it('starts the program after initialization exhausts captured output', async () => {
     const { run, cwd } = await setup({ maxOutputBytes: 256 }, 'var fs = await import("node:fs"); inspect("x".repeat(1000))')
-    const result = await run('fs.writeFileSync("program-started", "unexpected")')
-    expect(result.error?.kind).toBe('output-limit')
-    await expect(access(join(cwd, 'program-started'))).rejects.toMatchObject({ code: 'ENOENT' })
+    const result = await run('fs.writeFileSync("program-started", "completed")')
+    expect(result.error).toBeUndefined()
+    expect(result.outputTruncated).toBe(true)
+    await expect(access(join(cwd, 'program-started'))).resolves.toBeUndefined()
   })
 
   it.each([
@@ -222,13 +217,4 @@ describe('Node environment initialization', () => {
       expect((await run('typeof helper')).value).toBe('undefined')
     } finally { binding.resolve(null); await remove(); await pending }
   })
-})
-
-it.each<Config>([
-  { executionMode: 'per-call' },
-  { executionMode: 'vm-script', scriptPersistence: false },
-  { executionMode: 'vm-script', scriptPersistence: true },
-])('rejects initializer registration with configuration %j', async (config) => {
-  const { runtime } = await setup(config)
-  expect(() => runtime.registerEnvironmentInitializer('')).toThrow('initialization requires persistent-in-memory execution')
 })

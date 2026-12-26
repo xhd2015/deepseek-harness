@@ -8,6 +8,12 @@ import * as WebApp from '../src/index.ts'
 
 it.each(['main', 'isolated'] as const)('publishes only %s entry URLs and explicit global contributions', async (selected) => {
   const ctx = new Context()
+  // The browser handoff and listen record belong to the fork's webOpen service.
+  ctx.provide('webOpen', {
+    openBrowser: async () => {},
+    publishListenRecord: () => {},
+    clearListenRecord: () => {},
+  } as never)
   const isolated = ctx.isolate('webServer')
   const log = vi.spyOn(console, 'log').mockImplementation(() => {})
   onTestFinished(async () => {

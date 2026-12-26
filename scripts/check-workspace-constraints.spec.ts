@@ -308,6 +308,36 @@ describe('dsh family version coherence', () => {
 })
 
 describe('package payload constraints', () => {
+  it.each(['generator', 'api-extractor'])('accepts the standard NPM manifest for Typert %s', (name) => {
+    const dir = `packages/typert/${name}`
+    const manifest = JSON.parse(readFileSync(new URL(`../${dir}/package.json`, import.meta.url), 'utf8')) as WorkspaceManifest['manifest']
+    expect(checkWorkspaceManifest({ dir, manifest })).toEqual([])
+  })
+
+  it('rejects a private source-only API Extractor manifest through the standard package checks', () => {
+    const dir = 'packages/typert/api-extractor'
+    const manifest = JSON.parse(readFileSync(new URL(`../${dir}/package.json`, import.meta.url), 'utf8')) as { name: string; version: string }
+    expect(checkWorkspaceManifest({ dir, manifest: {
+      name: manifest.name,
+      version: manifest.version,
+      private: true,
+      type: 'module',
+      exports: { '.': './src/index.ts', './src/*': './src/*' },
+      files: ['src'],
+      devDependencies: { '@deepseek-ai/cordis': 'workspace:~' },
+    } })).toEqual([
+      expect.stringContaining('release member must not set "private": true'),
+      expect.stringContaining('release member must set publishConfig.access to "public"'),
+      expect.stringContaining('release member repository must use'),
+      expect.stringContaining('@deepseek-ai/cordis must be a peerDependency'),
+      expect.stringContaining('package.json must set "main": "lib/index.js"'),
+      expect.stringContaining('package.json must set "types": "lib/types/index.d.ts"'),
+      expect.stringContaining('package.json exports["."].types must be "./lib/types/index.d.ts"'),
+      expect.stringContaining('package.json exports["."].default must be "./lib/index.js"'),
+      expect.stringContaining('package.json files must be'),
+    ])
+  })
+
   it.each([
     ['./art/icon.svg', ['art/icon.svg']],
     [{ import: './art/icon.svg', default: './art/fallback.svg' }, ['art/icon.svg', 'art/fallback.svg']],
@@ -365,21 +395,39 @@ describe('package payload constraints', () => {
     } })).toContainEqual(expect.stringContaining('exports["./pipeline"] must expose'))
   })
 
-  it('publishes the reusable program factory and its shared implementation', () => {
-    const dir = 'packages/core/tool-executor-ptc'
+  it('publishes the PTC registry from its single entry point', () => {
+    const dir = 'packages/core/tool-registry-ptc'
     const manifest = JSON.parse(readFileSync(new URL(`../${dir}/package.json`, import.meta.url), 'utf8')) as WorkspaceManifest['manifest']
     expect(checkWorkspaceManifest({ dir, manifest })).toEqual([])
-    for (const omitted of ['lib/run-code.js', 'lib/_chunks/*.js']) {
-      expect(checkWorkspaceManifest({ dir, manifest: {
-        ...manifest, files: manifest.files!.filter(file => file !== omitted),
-      } })).toContainEqual(expect.stringContaining('package.json files must be'))
-    }
     expect(checkWorkspaceManifest({ dir, manifest: {
-      ...manifest, exports: {
-        ...manifest.exports,
-        './run-code': { types: './lib/types/run-code.d.ts', default: './lib/index.js' },
-      },
-    } })).toContainEqual(expect.stringContaining('exports["./run-code"] must expose'))
+      ...manifest, files: [...manifest.files!, 'lib/run-code.js'],
+    } })).toContainEqual(expect.stringContaining('package.json files must be'))
+  })
+
+  it.each([
+    ['packages/llm/auxiliary-model', 'slot', 'slot'],
+    ['packages/llm/llm-pi-ai', 'provider', 'provider-row'],
+    ['packages/mcp/mcp-manager', 'server', 'server-row'],
+  ])('publishes the %s/%s Loader entry and its locale resources', (dir, subpath, entry) => {
+    const manifest = JSON.parse(readFileSync(new URL(`../${dir}/package.json`, import.meta.url), 'utf8')) as WorkspaceManifest['manifest']
+    const errorsWith = (change: Partial<WorkspaceManifest['manifest']>): string[] =>
+      checkWorkspaceManifest({ dir, manifest: { ...manifest, ...change } })
+    expect(errorsWith({})).toEqual([])
+    for (const omitted of [`lib/${entry}.js`, `locale/${subpath}/*.json`]) {
+      expect(errorsWith({ files: manifest.files!.filter(file => file !== omitted) }))
+        .toContainEqual(expect.stringContaining('package.json files must be'))
+    }
+    const key = `./${subpath}`
+    for (const invalid of [
+      { types: `./lib/types/${entry}.d.ts`, default: './lib/index.js' },
+      { types: './lib/types/index.d.ts', default: `./lib/${entry}.js` },
+    ]) {
+      expect(errorsWith({ exports: { ...manifest.exports, [key]: invalid } }))
+        .toContainEqual(expect.stringContaining(`exports["${key}"] must expose`))
+    }
+    const locale = `${key}/locale/*.json`
+    expect(errorsWith({ exports: { ...manifest.exports, [locale]: './locale/*.json' } }))
+      .toContainEqual(expect.stringContaining(`exports["${locale}"] must be`))
   })
 
   it('publishes the directory of each locale detail document after the locale resources', () => {
@@ -563,6 +611,56 @@ describe('package payload constraints', () => {
       } })).toEqual([expect.stringContaining('package.json files must be')])
     },
   )
+  it('publishes the open client row beside the entry and startup bundles', () => {
+    expect(expectedDshPackageFiles({
+      name: '@deepseek-ai/dsh-web-app',
+      dsh: { bundle: { patch: './cordis.patch.yml' } },
+      exports: {
+        './startup': { default: './lib/startup.js' },
+        './open': { default: './lib/open.js' },
+      },
+    })).toEqual([
+      'lib/index.js',
+      'lib/startup.js',
+      'lib/open.js',
+      'cordis.patch.yml',
+      'lib/public-url-*.js',
+      'lib/startup-*.js',
+      'lib/opener-*.js',
+      'lib/types/**/*.d.ts',
+      'lib/types/**/*.d.ts.map',
+      'lib/**/*.js.map',
+      'src',
+    ])
+  })
+})
+
+describe('package root declarations', () => {
+  const dir = 'packages/client/ui-slots'
+  const manifest = JSON.parse(readFileSync(new URL(`../${dir}/package.json`, import.meta.url), 'utf8')) as WorkspaceManifest['manifest']
+  const withRootTypes = (types: string, exports = manifest.exports): WorkspaceManifest['manifest'] =>
+    ({ ...manifest, types, exports: { ...exports, '.': { types: `./${types}`, default: './lib/index.js' } } })
+
+  it('accepts a package root that reuses the declarations of its ./client entry', () => {
+    expect(manifest.types).toBe('lib/types/client/index.d.ts')
+    expect(checkWorkspaceManifest({ dir, manifest })).toEqual([])
+    expect(checkWorkspaceManifest({ dir, manifest: withRootTypes('lib/types/index.d.ts') })).toEqual([])
+  })
+
+  it('rejects package root declarations that are neither lib/types/index.d.ts nor the ./client declarations', () => {
+    expect(checkWorkspaceManifest({ dir, manifest: withRootTypes('lib/types/other.d.ts') })).toEqual([
+      expect.stringContaining('package.json must set "types": "lib/types/index.d.ts" or "lib/types/client/index.d.ts"'),
+      expect.stringContaining('package.json exports["."].types must be "./lib/types/index.d.ts" or "./lib/types/client/index.d.ts"'),
+    ])
+  })
+
+  it('rejects the ./client declarations at the root when the ./client entry declares other types', () => {
+    const exports = { ...manifest.exports, './client': { types: './lib/types/browser.d.ts', default: './lib/client.js' } }
+    expect(checkWorkspaceManifest({ dir, manifest: withRootTypes('lib/types/client/index.d.ts', exports) })).toEqual([
+      expect.stringContaining('package.json must set "types": "lib/types/index.d.ts" or "lib/types/browser.d.ts"'),
+      expect.stringContaining('package.json exports["."].types must be "./lib/types/index.d.ts" or "./lib/types/browser.d.ts"'),
+    ])
+  })
 })
 
 it('publishes CLI runtime declarations and rejects a payload that omits them', () => {
@@ -602,7 +700,7 @@ it('requires Node profile configuration and both execution bootstraps in the pub
   const dir = 'packages/ptc-runtime/ptc-runtime-node'
   const manifest = JSON.parse(readFileSync(new URL(`../${dir}/package.json`, import.meta.url), 'utf8')) as WorkspaceManifest['manifest']
   expect(checkWorkspaceManifest({ dir, manifest })).toEqual([])
-  for (const omitted of ['lib/configuration.js', 'lib/process.js', 'lib/persistent-process.js']) {
+  for (const omitted of ['lib/process.js', 'lib/persistent-process.js']) {
     const files = expectedDshPackageFiles(manifest).filter(file => file !== omitted)
     expect(checkWorkspaceManifest({ dir, manifest: { ...manifest, files } }))
       .toEqual([expect.stringContaining('package.json files must be')])

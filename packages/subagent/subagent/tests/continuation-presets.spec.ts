@@ -21,7 +21,7 @@ import { managerState, subagentManager } from './manager-internals.ts'
 import * as SubagentFork from '@deepseek-ai/dsh-subagent-fork-in-process'
 import * as SubagentSpawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
 import { MockAdapter, textResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
-import SubagentRuntime, { SUBAGENT_DESCRIPTOR_VERSION, snapshotSubagentDescriptor } from '../src/index.ts'
+import SubagentRuntime, { SUBAGENT_DESCRIPTOR_VERSION } from '../src/index.ts'
 import { TestSessionQuery } from './test-session-query.ts'
 import { loadStoredSession } from './persistence-helpers.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -39,7 +39,10 @@ afterEach(async () => {
 })
 
 /** Real preset mounts, Agent lifecycle, and persistence with a scripted model. */
-async function setup(script: ConstructorParameters<typeof MockAdapter>[0] = [textResponse('done'), textResponse('continued'), textResponse('done again')]) {
+async function setup(
+  script: ConstructorParameters<typeof MockAdapter>[0] = [textResponse('done'), textResponse('continued'), textResponse('done again')],
+  systemPrompt: { personaPrefix?: string; personaSuffix?: string } = {},
+) {
   const root = mkdtempSync(join(tmpdir(), 'dsh-continuation-presets-'))
   roots.push(root)
   const ctx = new Context()
@@ -47,9 +50,9 @@ async function setup(script: ConstructorParameters<typeof MockAdapter>[0] = [tex
   ctx.baseUrl = pathToFileURL(fixtures).href + '/'
   await ctx.plugin(Loader)
   ctx.loader.builtins.include = Include
-  await mountAgentLoopTestDependencies(ctx)
+  await mountAgentLoopTestDependencies(ctx, { systemPrompt })
   await ctx.plugin(JsonlSessionPersistence, { root: join(root, 'sessions') })
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, {})
   await ctx.plugin(TestSessionQuery)
   const presets = await ctx.plugin(AgentPresets, { default: 'coding' })
   const unregister = new Map<string, () => Promise<void>>()
@@ -189,11 +192,9 @@ describe('continuable child presets', () => {
       mode: 'continuable',
       provider: 'separate',
       label: 'preset work',
-      agentProvider: 'mock',
-      agentModel: 'mock',
     })
     expect(adapter.requests[0]?.tools?.map(tool => tool.name)).toEqual(['reviewing_only'])
-    expect(ctx.tools.schemas(parent).map(tool => tool.name)).toEqual(['preset_only'])
+    expect(ctx.tools.getAll(parent).map(tool => tool.name)).toEqual(['preset_only'])
   })
 
   it('restores an explicit same-as-parent selection after the parent switches and the provider unloads', async () => {
@@ -211,7 +212,7 @@ describe('continuable child presets', () => {
       .toEqual([['preset_only'], ['preset_only']])
     expect(stored.events.filter(event => event.type === 'agent-preset/selected')).toHaveLength(1)
     expect(stored.events.filter(event => event.type === 'subagent/descriptor')).toHaveLength(1)
-    expect(ctx.tools.schemas(parent).map(tool => tool.name)).toEqual(['reviewing_only'])
+    expect(ctx.tools.getAll(parent).map(tool => tool.name)).toEqual(['reviewing_only'])
   })
 
   it('restores a nested target with its own preset while its creator remains offline', async () => {
@@ -233,7 +234,7 @@ describe('continuable child presets', () => {
     expect(restored).toEqual([leaf.childId])
     expect(adapter.requests.filter(request => request.sessionId === leaf.childId)
       .map(request => request.tools?.map(tool => tool.name))).toEqual([['reviewing_only'], ['reviewing_only']])
-    expect(ctx.tools.schemas(parent).map(tool => tool.name)).toEqual(['preset_only'])
+    expect(ctx.tools.getAll(parent).map(tool => tool.name)).toEqual(['preset_only'])
     expect(ctx.agents.get(creator.childId)).toBeUndefined()
   })
 
@@ -259,7 +260,7 @@ describe('continuable child presets', () => {
   })
 
   it.each([undefined, 'coding'])('restores historical children from their own header preset %s', async (agentPreset) => {
-    const { ctx, parent, adapter } = await setup()
+    const { ctx, parent, adapter } = await setup(undefined, { personaPrefix: 'Deployment persona.', personaSuffix: 'Keep project policy.' })
     parkParent(ctx, parent)
     const childId = brandString<SessionId>('historical-child')
     const historical = await ctx.agents.create({
@@ -271,11 +272,11 @@ describe('continuable child presets', () => {
         ...(agentPreset === undefined ? {} : { agentPreset }),
       },
       setup: (childCtx, child) => {
-        child.session.append('subagent/descriptor', snapshotSubagentDescriptor({
-          mode: 'continuable', provider: 'separate', label: 'historical',
+        child.session.append('subagent/descriptor', {
+          version: 3, mode: 'continuable', provider: 'separate', label: 'historical',
           agentProvider: 'mock', agentModel: 'mock', persona: 'Historical child persona.',
           toolFilter: { allow: [] },
-        }))
+        })
         ctx.agentPresets.composeFrom(childCtx, parent.ctx)
       },
     })
@@ -291,30 +292,63 @@ describe('continuable child presets', () => {
     expect(stored.meta.agentPreset).toBe(agentPreset)
     expect(stored.events.some(event => event.type === 'agent-preset/selected')).toBe(false)
     expect((adapter.requests[0]?.tools ?? []).map(tool => tool.name)).toEqual([])
-    expect(JSON.stringify(adapter.requests[0]?.messages.filter(message => message.role === 'system')))
-      .toContain('Historical child persona.')
+    const system = JSON.stringify(adapter.requests[0]?.messages.filter(message => message.role === 'system'))
+    expect(system).toContain('Historical child persona.')
+    expect(system).toContain('Keep project policy.')
+    expect(system).toContain('You are an AI agent powered by DeepSeek Harness.')
+    expect(system).not.toContain('Deployment persona.')
   })
 
-  it('restores a fork from its own later preset selection', async () => {
+  it.each([
+    { preset: undefined, child: 'reviewing', tool: 'reviewing_only' },
+    { preset: 'reviewing', child: 'coding', tool: 'preset_only' },
+  ])('restores the $child preset selected by a fork before the first turn', async ({ preset, child, tool }) => {
     const { ctx, parent, adapter } = await setup()
     parkParent(ctx, parent)
+    if (preset !== undefined) await ctx.agentPresets.select(parent, preset)
     const stopSelecting = ctx.on('agent/created', async ({ agent, source }) => {
       if (source === 'startup' && agent.session.header.parentSession === parent.id) {
-        await ctx.agentPresets.select(agent, 'reviewing')
+        await ctx.agentPresets.select(agent, child)
       }
     })
     const started = await ctx.subagents.startActivation(startSpec(parent, undefined, 'fork'))
     const created = await settled(ctx, started.childId)
     stopSelecting()
-    expect(created.meta.isSeeded).toBe(false)
-    expect(created.inheritedEventCount).toBe(0)
-    expect(created.events.findIndex(event => event.type === 'agent-preset/selected'))
-      .toBeGreaterThan(created.events.findIndex(event => event.type === 'subagent/descriptor'))
+    expect(created.meta.isSeeded).toBe(preset !== undefined)
+    expect(created.inheritedEventCount).toBe(preset === undefined ? 0 : 1)
+    const own = created.events.slice(created.inheritedEventCount)
+    expect(own.findIndex(event => event.type === 'agent-preset/selected'))
+      .toBeGreaterThan(own.findIndex(event => event.type === 'subagent/descriptor'))
 
     await continueChild(ctx, started.childId)
     await settled(ctx, started.childId)
     expect(adapter.requests.map(request => request.tools?.map(tool => tool.name)))
-      .toEqual([['reviewing_only'], ['reviewing_only']])
+      .toEqual([[tool], [tool]])
+  })
+
+  it('locks the inherited preset on a first-step fork and restores it on resume', async () => {
+    const { ctx, parent, adapter } = await setup(['hang', textResponse('done'), textResponse('continued')])
+    parent.followup(createUserMessage({ content: [{ type: 'text', text: 'delegate' }], source: { kind: 'user' } }))
+    await vi.waitFor(() => { expect(adapter.requests).toHaveLength(1) })
+    const cut = (await parent.session.readEvents()).find(event => event.type === 'step/start')?.seq
+    let selectionError: unknown
+    const stopSelecting = ctx.on('agent/created', async ({ agent, source }) => {
+      if (source === 'startup' && agent.session.header.parentSession === parent.id) {
+        selectionError = await ctx.agentPresets.select(agent, 'reviewing').catch((error: unknown) => error)
+      }
+    })
+    const started = await ctx.subagents.startActivation(startSpec(parent, undefined, 'fork'))
+    const created = await settled(ctx, started.childId)
+    stopSelecting()
+    expect(selectionError).toMatchObject({ code: 'agent-preset/locked' })
+    expect(created.meta.isSeeded).toBe(true)
+    expect(created.inheritedEventCount).toBe(cut)
+    expect(created.events.slice(cut).some(event => event.type === 'agent-preset/selected')).toBe(false)
+
+    await continueChild(ctx, started.childId)
+    await settled(ctx, started.childId)
+    expect(adapter.requests.slice(1).map(request => request.tools?.map(tool => tool.name)))
+      .toEqual([['preset_only'], ['preset_only']])
   })
 
   it('rejects a retired preset on resume even while the creator still retains its generation', async () => {
@@ -332,7 +366,7 @@ describe('continuable child presets', () => {
       code: 'NOT_RESUMABLE', cause: { code: 'agent-preset/not-found' },
     })
     expect(adapter.requests).toHaveLength(2)
-    expect(ctx.tools.schemas(parent).map(tool => tool.name)).toEqual(['reviewing_only'])
+    expect(ctx.tools.getAll(parent).map(tool => tool.name)).toEqual(['reviewing_only'])
   })
 
   it.each(['missing', 'broken'] as const)('refuses an independent cold resume when its preset is %s', async (failure) => {
@@ -353,7 +387,7 @@ describe('continuable child presets', () => {
     expect(adapter.requests).toHaveLength(1)
     expect(stored.events.slice(0, created.events.length)).toEqual(created.events)
     expect(stored.events.slice(created.events.length)).toMatchObject([{ type: 'session/end-seed', data: {} }])
-    expect(ctx.tools.schemas(parent).map(tool => tool.name)).toEqual(['preset_only'])
+    expect(ctx.tools.getAll(parent).map(tool => tool.name)).toEqual(['preset_only'])
   })
 
   it('refuses restoration when a recorded preset selection cannot be projected', async () => {

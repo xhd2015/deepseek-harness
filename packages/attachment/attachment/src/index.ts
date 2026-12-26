@@ -187,7 +187,7 @@ export abstract class AttachmentStore extends Service {
 
   /**
    * Read one image and verify its ID, format, byte length, and dimensions against the supplied reference.
-   * @param ref - supplied image reference; name and originalDimensions are preserved without file verification.
+   * @param ref - The store preserves `name`, `originalDimensions`, and `coordinateSpace` without checking them against the file.
    * @param signal - optional cancellation for backend read and verification work.
    * @returns the verified bytes and normalized attachment reference.
    * @throws the signal reason when aborted, or a storage error when verification fails.
@@ -270,9 +270,9 @@ export abstract class AttachmentStore extends Service {
   /**
    * Generate or read one deterministic model-request version from the stored normalized image.
    * @param ref - durable provider-independent normalized attachment reference.
-   * @param target - route-chosen dimensions and byte target; an unmet byte target yields the smallest ladder output.
+   * @param target - route-chosen maximum dimensions, hard byte limit, and preferred byte target.
    * @param signal - optional cancellation.
-   * @returns request bytes and the cache/upload identity covering every transform input.
+   * @returns request bytes within the hard limit, actual encoded dimensions, and a cache/upload identity covering every transform input.
    */
   readImageRequest(
     ref: ImageAttachmentRef,

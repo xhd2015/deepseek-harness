@@ -4,8 +4,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { TypeScriptProject } from './ts-project.ts'
 import {
   collectClientPackageViolations,
+  collectModuleReferences,
   collectLocalSourceSpecifiers,
   collectRuntimeLocalSourceSpecifiers,
   collectRuntimeSourcePackageUses,
@@ -16,9 +18,11 @@ import {
   fixClientPackageManifests,
   readClientDeclarations,
   readStylesheetAssetReferences,
+  reusesClientTypes,
   type ClientDeclaration,
   type ClientPackage,
   type ClientPackageFacts,
+  type ModuleReference,
 } from './verify-client-packages.ts'
 
 const CORDIS = '@deepseek-ai/cordis'
@@ -37,6 +41,7 @@ function declaration(
     manifest: 'packages/client/' + short.replace(/^.*\//, '') + '/package.json',
     dynamic: true,
     platform: 'web',
+    immediately: false,
     external: [],
     inject: [],
     runtimeSourceUses: {},
@@ -70,6 +75,7 @@ function facts(
   return {
     packages,
     declarations: options.declarations ?? packages,
+    clientProject: options.clientProject,
     staticLinkedPackages: options.staticLinkedPackages ?? new Set(
       packages.filter(item => item.staticLinked).map(item => item.name),
     ),
@@ -77,6 +83,8 @@ function facts(
     preloadedExternals: options.preloadedExternals ?? [],
     parserPreloadIds: options.parserPreloadIds
       ?? (options.preloadedExternals ?? []).map(value => value.replace(/\/client$/, '')),
+    clientTypedRoots: options.clientTypedRoots ?? new Set(),
+    clientTypedRootReferences: options.clientTypedRootReferences ?? [],
     malformed: options.malformed ?? [],
   }
 }
@@ -164,17 +172,42 @@ describe('package modes', () => {
     expect(found.join('\n')).toContain('has no supported client package mode')
   })
 
-  it('requires seeded workspace packages to use staticLinked and preloads to name dynamic rows', () => {
+  it('accepts a workspace platform module supplied by an immediately row of the same name', () => {
+    const slots = declaration('ui-slots', { immediately: true })
+    expect(collectClientPackageViolations(facts([], {
+      declarations: [slots, declaration(CORDIS, { dynamic: false })],
+      platformModules: ['react', CORDIS, slots.name],
+    }))).toEqual([])
+  })
+
+  it('accepts a workspace platform module that a statically linked package supplies', () => {
+    const store = declaration('store', { dynamic: false })
+    expect(collectClientPackageViolations(facts([], {
+      declarations: [store],
+      staticLinkedPackages: new Set([store.name]),
+      platformModules: [store.name],
+    }))).toEqual([])
+  })
+
+  it('requires seeded workspace modules to be statically linked or immediately rows, and preloads to name dynamic rows', () => {
     const slots = declaration('ui-slots', { dynamic: false })
+    const store = declaration('store')
     const bootstrap = declaration('bootstrap', { dynamic: false })
     const found = collectClientPackageViolations(facts([], {
-      declarations: [slots, bootstrap],
-      platformModules: [slots.name],
+      declarations: [slots, store, bootstrap],
+      platformModules: [slots.name, store.name],
       preloadedExternals: [bootstrap.name + '/client'],
     }))
-    expect(found).toHaveLength(2)
-    expect(found.join('\n')).toContain('does not use the staticLinked preset')
-    expect(found.join('\n')).toContain('has no dynamic dsh.client row')
+    expect(found).toEqual([
+      'packages/client/web/src/platform.ts: parser-preloaded external "@deepseek-ai/dsh-client-bootstrap/client"'
+      + ' has no dynamic dsh.client row',
+      'packages/client/web/src/platform.ts: workspace platform module "@deepseek-ai/dsh-client-store"'
+      + ' belongs to @deepseek-ai/dsh-client-store, whose build does not use the staticLinked preset,'
+      + ' and has no dsh.client row of the same package name with immediately: true',
+      'packages/client/web/src/platform.ts: workspace platform module "@deepseek-ai/dsh-client-ui-slots"'
+      + ' belongs to @deepseek-ai/dsh-client-ui-slots, whose build does not use the staticLinked preset,'
+      + ' and has no dsh.client row of the same package name with immediately: true',
+    ])
   })
 
   it('requires every preloaded external to have a parser preload row', () => {
@@ -188,6 +221,104 @@ describe('package modes', () => {
       + '"@deepseek-ai/dsh-client-bootstrap/client" has no matching PARSER_PRELOAD_IDS row in '
       + 'packages/client/modules/src/index.ts',
     ])
+  })
+})
+
+describe('Client Service Definition requests', () => {
+  const registry = declaration('registry')
+  const specifier = registry.name + '/client'
+  const file = 'packages/client/ui-registry/src/client/provider.ts'
+  const entry = 'packages/client/registry/src/client/index.ts'
+  const service = `import { Service } from '${CORDIS}'`
+  const definition = 'export abstract class Registry extends Service {}'
+  const base = `import { Registry } from '${specifier}'`
+  const provider = 'export class Provider extends Registry {}'
+
+  function request(source = base + '\n' + provider, supplier = service + '\n' + definition): ClientPackageFacts {
+    const root = mkdtempSync(join(tmpdir(), 'client-service-definition-'))
+    roots.push(root)
+    const files = {
+      [file]: source,
+      [entry]: supplier,
+      'cordis.ts': 'export class Service {}',
+      'tsconfig.client.json': JSON.stringify({
+        compilerOptions: { noLib: true, types: [], paths: { [specifier]: ['./' + entry], [CORDIS]: ['./cordis.ts'] } },
+      }),
+    }
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, path)), { recursive: true })
+      writeFileSync(join(root, path), text)
+    }
+    const ui = declaration('ui-registry', {
+      external: [specifier],
+      runtimeSourceSpecifiers: Object.fromEntries([...collectRuntimeSourceSpecifiers(file, source)].map(id => [id, [file]])),
+    })
+    return facts([], { declarations: [ui, registry], clientProject: new TypeScriptProject(root, 'client') })
+  }
+
+  it('allows direct inheritance and type-only references to a Service Definition', () => {
+    const source = `${base}\n${provider}\nexport type Contract = Registry\nexport type { Registry }`
+    expect(collectClientPackageViolations(request(source))).toEqual([])
+  })
+
+  it('resolves named imports by their exported names, including aliases', () => {
+    const source = `import { Registry as Base } from '${specifier}'\nexport class Provider extends Base {}`
+    const supplier = `import { Service as S } from '${CORDIS}'\nexport abstract class Registry extends S {}`
+    expect(collectClientPackageViolations(request(source, supplier))).toEqual([])
+  })
+
+  it.each([
+    `import { Registry, helper } from '${specifier}'\n${provider}`,
+    `import { helper as Registry } from '${specifier}'\n${provider}`,
+    `import * as definitions from '${specifier}'\nexport class Provider extends definitions.Registry {}`,
+    `${base}\nexport class Provider implements Registry {}`,
+    `${base}\nexport declare class Provider extends Registry {}`,
+    `${base}\nexport abstract class Provider extends Registry {}`,
+    `${base}\nclass Provider extends Registry {}`,
+    `${base}\n${provider}\nexport { Registry }`,
+    `${base}\n${provider}\nexport * from '${specifier}'`,
+    `${base}\n${provider}\nimport { helper } from '${specifier}'`,
+    `${base}\n${provider}\nconst other = Registry`,
+    `${base}\n${provider}\nconst value = { Registry }`,
+    `${base}\n${provider}\nconst load = () => import('${specifier}')`,
+  ])('rejects non-provider uses: %s', (source) => {
+    expect(collectClientPackageViolations(request(source)).join('\n')).toContain('only as its direct base')
+  })
+
+  it.each([
+    `${service}\nexport class Registry extends Service {}`,
+    `${service}\nexport declare abstract class Registry extends Service {}`,
+    `${service}\nabstract class Registry extends Service {}`,
+    `${service}\nexport abstract class Registry {}`,
+    `${service}\nexport const Registry = Service`,
+    `${service}\nclass Intermediate extends Service {}\nexport abstract class Registry extends Intermediate {}`,
+    `class Service {}\n${definition}`,
+    `import type { Service } from '${CORDIS}'\n${definition}`,
+    `import { Service } from 'other'\n${definition}`,
+  ])('rejects a supplier without a runtime Cordis Service Definition: %s', (supplier) => {
+    expect(collectClientPackageViolations(request(undefined, supplier)).join('\n')).toContain('abstract Cordis Service Definition')
+  })
+
+  it('requires a single importing file, the exact /client external and a live supplier', () => {
+    const input = request()
+    const ui = input.declarations[0]!
+    const check = (...declarations: ClientDeclaration[]) => collectClientPackageViolations({ ...input, declarations }).join('\n')
+    expect(check({ ...ui, runtimeSourceSpecifiers: { [specifier]: [file, 'other.ts'] } }, registry)).toContain('direct base')
+    expect(check({ ...ui, external: [registry.name] }, registry)).toContain('client feature package requests runtime external')
+    expect(check(ui)).toContain('has no supplier')
+    expect(check({ ...ui, runtimeSourceSpecifiers: {} }, registry)).toContain('remove the stale declaration')
+  })
+
+  it('includes the provider edge in synchronous cycle detection', () => {
+    const input = request()
+    const ui = input.declarations[0]!
+    const api = {
+      ...declaration('@deepseek-ai/dsh-api-example'), manifest: 'packages/api/example/package.json', external: [ui.name],
+      runtimeSourceSpecifiers: { [ui.name]: ['packages/api/example/src/client/index.ts'] },
+    }
+    const supplier = { ...registry, external: [api.name], runtimeSourceSpecifiers: { [api.name]: [entry] } }
+    const violations = collectClientPackageViolations({ ...input, declarations: [ui, supplier, api] })
+    expect(violations).toEqual([expect.stringContaining('synchronous dsh.client.external cycle')])
   })
 })
 
@@ -205,33 +336,34 @@ describe('module requests', () => {
       runtimeSourceSpecifiers: { [specifier]: ['packages/client/feature/src/client/index.ts'] },
     })
     expect(collectClientPackageViolations(facts([], { declarations: [feature, registry] })))
-      .toContain(feature.manifest + ': client feature package requests runtime external '
-        + JSON.stringify(specifier) + '; request only rows under packages/api/'
-        + ', import shared types only, or call an injected Cordis service')
+      .toEqual([expect.stringContaining(feature.manifest + ': client feature package requests runtime external '
+        + JSON.stringify(specifier))])
     const stale = { ...provider, runtimeSourceSpecifiers: {} }
     expect(collectClientPackageViolations(facts([], { declarations: [stale, registry] })))
       .toContain(provider.manifest + ': dsh.client.external ' + JSON.stringify(specifier)
         + ' has no runtime import or re-export in production source; remove the stale declaration')
     const other = declaration('other')
-    const unrelated = { ...provider, external: [other.name + '/client'] }
+    const unrelated = {
+      ...provider, external: [other.name + '/client'],
+      runtimeSourceSpecifiers: { [other.name + '/client']: ['packages/client/script-realm-iframe/src/client/iframe.ts'] },
+    }
     expect(collectClientPackageViolations(facts([], { declarations: [unrelated, registry, other] })))
-      .toContain(provider.manifest + ': client feature package requests runtime external '
-        + JSON.stringify(other.name + '/client') + '; request only rows under packages/api/'
-        + ', import shared types only, or call an injected Cordis service')
+      .toEqual([expect.stringContaining(provider.manifest + ': client feature package requests runtime external '
+        + JSON.stringify(other.name + '/client'))])
   })
 
-  it('rejects runtime requests from one client feature package to another dynamic row', () => {
+  it('rejects runtime requests to another feature without evidence of Service Definition inheritance', () => {
     const ui = declaration('ui', {
       external: ['@deepseek-ai/dsh-client-slots/client'],
-      runtimeSourceUses: {
-        '@deepseek-ai/dsh-client-slots': ['packages/client/ui/src/client/index.ts'],
+      runtimeSourceSpecifiers: {
+        '@deepseek-ai/dsh-client-slots/client': ['packages/client/ui/src/client/index.ts'],
       },
     })
     const slots = declaration('slots')
     expect(collectClientPackageViolations(facts([], { declarations: [ui, slots] }))).toEqual([
       ui.manifest + ': client feature package requests runtime external '
-      + '"@deepseek-ai/dsh-client-slots/client"; request only rows under packages/api/, import shared types only,'
-      + ' or call an injected Cordis service',
+      + '"@deepseek-ai/dsh-client-slots/client"; outside packages/api/, import only types or use an injected service.'
+      + ' A provider may import one abstract Cordis Service Definition from /client only as its direct base',
     ])
   })
 
@@ -308,6 +440,32 @@ describe('module requests', () => {
     ])
   })
 
+  it('rejects the /client subpath of a baseline module as a repeated baseline request', () => {
+    const store = declaration('store', { dynamic: false })
+    const ui = declaration('ui', { external: [store.name + '/client'] })
+    expect(collectClientPackageViolations(facts([], {
+      declarations: [store, ui],
+      staticLinkedPackages: new Set([store.name]),
+      platformModules: [store.name],
+    }))).toEqual([
+      ui.manifest + ': dsh.client.external repeats baseline module "' + store.name
+      + '/client"; remove the explicit declaration',
+    ])
+  })
+
+  it('accepts a request for a package root that production source imports through its /client subpath', () => {
+    const gateway = {
+      ...declaration('@deepseek-ai/dsh-api-gateway'), manifest: 'packages/api/gateway/package.json',
+    }
+    const subject = { ...declaration('@deepseek-ai/dsh-api-session-controller', {
+      external: ['@deepseek-ai/dsh-api-gateway'],
+      runtimeSourceSpecifiers: {
+        '@deepseek-ai/dsh-api-gateway/client': ['packages/api/session-controller/src/client/index.ts'],
+      },
+    }), manifest: 'packages/api/session-controller/package.json' }
+    expect(collectClientPackageViolations(facts([], { declarations: [gateway, subject] }))).toEqual([])
+  })
+
   it('rejects duplicates, empty values, self-requests, and missing suppliers', () => {
     const ui = declaration('ui', {
       external: ['', '@deepseek-ai/dsh-client-ui', '@deepseek-ai/dsh-missing', '@deepseek-ai/dsh-missing'],
@@ -354,7 +512,7 @@ describe('package assets', () => {
       "const legacy = require('./assets/legacy.svg')",
       "import type Art from './assets/type-only.webp'",
       "import styles from './View.module.css'",
-      "import font from './assets/font.woff2'",
+      "import font from './assets/font.eot'",
       "import raw from './assets/raw.svg?raw'",
       "import shared from '@deepseek-ai/dsh-client-other/assets/shared.svg'",
       "import rooted from '/assets/rooted.svg'",
@@ -389,7 +547,7 @@ describe('package assets', () => {
       .toThrow('verify-client-packages: cannot parse stylesheet src/View.module.css: The `composes` property')
   })
 
-  it('reads url() references only from package stylesheets that Client sources import', () => {
+  it('reads url() references only from package and dependency stylesheets that Client sources import', () => {
     const root = mkdtempSync(join(tmpdir(), 'client-package-assets-'))
     roots.push(root)
     const files: Record<string, string> = {
@@ -398,6 +556,9 @@ describe('package assets', () => {
       'packages/client/ui/src/client/text.css': '.text { background: url("./assets/text.webp"); }',
       'packages/client/ui/src/styles/static.css': '@font-face { src: url(./static.woff2); }',
       'packages/client/ui/styles/outside.css': '.outside { background: url(./outside.png); }',
+      'packages/client/ui/package.json': '{"name":"@f/ui"}',
+      'node_modules/katex/package.json': '{"name":"katex"}',
+      'node_modules/katex/dist/katex.css': '@font-face { src: url(fonts/a.woff2) format("woff2"), url(fonts/a.woff) format("woff"); }',
     }
     for (const [path, value] of Object.entries(files)) {
       mkdirSync(dirname(join(root, path)), { recursive: true })
@@ -418,8 +579,21 @@ describe('package assets', () => {
         { file: 'packages/client/ui/src/client/View.module.css', reference: 'url("../assets/mask.png")' },
         { file: 'packages/client/ui/src/client/global.css', reference: 'url("./assets/global.svg")' },
         { file: 'packages/client/ui/src/client/text.css', reference: 'url("./assets/text.webp")' },
+        { file: 'node_modules/katex/dist/katex.css', reference: 'url("fonts/a.woff2")' },
+        { file: 'node_modules/katex/dist/katex.css', reference: 'url("fonts/a.woff")' },
       ],
     })
+  })
+
+  it('rejects a bare stylesheet import that does not resolve from the package', () => {
+    const root = mkdtempSync(join(tmpdir(), 'client-package-missing-stylesheet-'))
+    roots.push(root)
+    mkdirSync(join(root, 'packages/client/ui'), { recursive: true })
+    writeFileSync(join(root, 'packages/client/ui/package.json'), '{"name":"@f/ui"}')
+    expect(() => readStylesheetAssetReferences(root, 'packages/client/ui', new Map([
+      ['packages/client/ui/src/client/View.tsx', ['missing-package/style.css?inline']],
+    ]))).toThrow('verify-client-packages: packages/client/ui/src/client/View.tsx imports stylesheet '
+      + '"missing-package/style.css?inline", which does not resolve from packages/client/ui')
   })
 
   it('reads the Web platform and the raw asset export from manifests', () => {
@@ -525,7 +699,7 @@ describe('manifest declarations', () => {
     const root = mkdtempSync(join(tmpdir(), 'client-packages-fix-'))
     roots.push(root)
     const subject = pkg('feature', {
-      external: ['', 'react', '@deepseek-ai/dsh-client-feature', '@deepseek-ai/dsh-missing'],
+      external: ['', 'react', '@deepseek-ai/dsh-client-ui-slots/client', '@deepseek-ai/dsh-client-feature', '@deepseek-ai/dsh-missing'],
       inject: ['', '@deepseek-ai/dsh-agent', '@deepseek-ai/dsh-agent'],
       sourceUses: {
         '@deepseek-ai/dsh-agent': ['packages/client/feature/src/index.ts'],
@@ -572,5 +746,73 @@ describe('manifest declarations', () => {
     expect(fixed.dependencies).toEqual(subject.dependencies)
     expect(fixed.peerDependencies).toEqual(subject.peerDependencies)
     expect(fixed.devDependencies).toEqual(subject.devDependencies)
+  })
+})
+
+describe('client-typed package root spelling', () => {
+  const slots = declaration('ui-slots', { immediately: true })
+  const settings = declaration('ui-settings')
+  const roots = { declarations: [slots, settings], clientTypedRoots: new Set([slots.name]) }
+  const reference = (module: string, kind: ModuleReference['kind'] = 'import'): ModuleReference =>
+    ({ file: 'packages/client/ui-x/src/client/index.ts', line: 3, module, kind })
+
+  it('reads every module-specifier position and no other string', () => {
+    const source = [
+      "import { a } from 'x/import'",
+      "import type { B } from 'x/type-import'",
+      "export * from 'x/export'",
+      "import legacy = require('x/import-equals')",
+      "type Q = typeof import('x/type-query')",
+      "const lazy = () => import('x/dynamic')",
+      "const loaded = require('x/require')",
+      "vi.mock('x/mock', () => ({}))",
+      "declare module 'x/augmented' { interface M { k: 1 } }",
+      "declare global { namespace N { const s: 'x/not-a-reference' } }",
+      "// import { c } from 'x/comment'",
+      "const text = \"from 'x/string'\"",
+    ].join('\n')
+    expect(collectModuleReferences('fixture.ts', source).map(found => [found.line, found.module, found.kind])).toEqual([
+      [1, 'x/import', 'import'], [2, 'x/type-import', 'import'], [3, 'x/export', 'import'],
+      [4, 'x/import-equals', 'import'], [5, 'x/type-query', 'import'], [6, 'x/dynamic', 'import'],
+      [7, 'x/require', 'import'], [8, 'x/mock', 'import'], [9, 'x/augmented', 'augmentation'],
+    ])
+  })
+
+  it('selects a package whose root types are its ./client declarations', () => {
+    const client = { types: './lib/types/client/index.d.ts', default: './lib/client.js' }
+    expect(reusesClientTypes({ exports: { '.': { types: client.types, default: './lib/index.js' }, './client': client } }))
+      .toBe(true)
+    expect(reusesClientTypes({ exports: { '.': { types: './lib/types/index.d.ts', default: './lib/index.js' }, './client': client } }))
+      .toBe(false)
+    expect(reusesClientTypes({ exports: { '.': { types: client.types } } })).toBe(false)
+    expect(reusesClientTypes({})).toBe(false)
+  })
+
+  it('accepts /client references to a client-typed root and root references to other packages', () => {
+    expect(collectClientPackageViolations(facts([], {
+      ...roots,
+      clientTypedRootReferences: [
+        reference(slots.name + '/client'), reference(slots.name + '/client', 'augmentation'),
+        reference(settings.name), reference('react'),
+      ],
+    }))).toEqual([])
+  })
+
+  it('rejects package-root imports and augmentations of a client-typed root', () => {
+    const references = [reference(slots.name), reference(slots.name, 'augmentation')]
+    const found = collectClientPackageViolations(facts([], { ...roots, clientTypedRootReferences: references }))
+    expect(found).toHaveLength(2)
+    expect(found[0]).toBe(
+      'packages/client/ui-x/src/client/index.ts:3: declare module "@deepseek-ai/dsh-client-ui-slots" names the package root;'
+      + ' repository code names "@deepseek-ai/dsh-client-ui-slots/client" for values, types, and augmentations. The package'
+      + ' publishes its ./client declarations as the root types for code outside the repository, but in this repository'
+      + ' the package root resolves to the Host entry under src/, which carries neither the /client exports nor their'
+      + ' declarations.',
+    )
+    expect(found[1]).toMatch(/: module reference "@deepseek-ai\/dsh-client-ui-slots" names the package root;/u)
+    // Negative control: the same references pass when the package root carries its own declarations.
+    expect(collectClientPackageViolations(facts([], {
+      ...roots, clientTypedRoots: new Set(), clientTypedRootReferences: references,
+    }))).toEqual([])
   })
 })

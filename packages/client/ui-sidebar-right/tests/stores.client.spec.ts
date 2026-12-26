@@ -9,8 +9,8 @@
  * default page arrives with the expansion that would otherwise show nothing.
  */
 import { describe, expect, it, vi } from 'vitest'
-import type { LayoutState, PaneId, TabId } from '@deepseek-ai/dsh-client-ui-dockkit'
-import { dockPaneIds, findTabPane, getPane, getSplit } from '@deepseek-ai/dsh-client-ui-dockkit'
+import type { LayoutState, PaneId, TabId } from '@deepseek-ai/dsh-client-ui-dockkit/client'
+import { dockPaneIds, findTabPane, getPane, getSplit } from '@deepseek-ai/dsh-client-ui-dockkit/client'
 import { createSidebarRightStore } from '../src/client/stores.ts'
 import { pageAddress } from '../src/client/contract/seed.ts'
 
@@ -37,6 +37,19 @@ function harness() {
 }
 
 describe('createSidebarRightStore — the sequence', () => {
+  it('opens a background tab in a collapsed column without selecting it', () => {
+    const { actions, layout, guide, expand } = harness()
+    expand()
+    actions.setExpanded(SESSION, false)
+    const selected = guide()
+    const settled = vi.fn()
+    actions.openContent(SESSION, { kind: 'browser', contentId: 'browser:tab', title: 'Page', openMode: 'background-lazy' }, settled)
+    const pane = getPane(layout(), layout().activePaneId)
+    expect(layout().expanded).toBe(false)
+    expect(pane.tabs).toEqual([selected, settled.mock.calls[0]![0]])
+    expect(pane.activeTabId).toBe(selected)
+  })
+
   it.each(['left', 'right'] as const)('splits one pane at its %s edge and records the tab move as one reversible intent', (zone) => {
     const { actions, layout, entries, guide, expand } = harness()
     expand()

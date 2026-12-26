@@ -1,10 +1,10 @@
 /** Client owner for the Gateway multiplexed Remote stream socket. */
 import { RemoteError, remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
-import type { ConnectionWebSocket } from '@deepseek-ai/dsh-client-connection/client'
+import type { ConnectionGeneration, ConnectionWebSocket } from '@deepseek-ai/dsh-client-connection/client'
 
 import {
   parseRemoteStreamServerMessage,
-  REMOTE_STREAM_MUX_PATH,
+  REMOTE_UNARY_STREAM_ENDPOINT,
   type RemoteStreamClientMessage,
   type RemoteStreamServerMessage,
 } from '../stream-protocol.ts'
@@ -34,6 +34,18 @@ export class RemoteStreamCarrierError extends Error implements RemoteStreamCarri
   constructor(message: string, options?: ErrorOptions) {
     super(message, options)
     this.name = 'RemoteStreamCarrierError'
+  }
+}
+
+/** Carrier failure raised because the shared physical socket closed, failed to open, or is being replaced. */
+export class RemoteStreamSocketLostError extends RemoteStreamCarrierError {
+  /**
+   * @param message - physical carrier failure description.
+   * @param lostGeneration - Connection generation published when the loss occurred: the lost socket's generation, an older one, or none.
+   * @param options - optional causal error.
+   */
+  constructor(message: string, readonly lostGeneration: ConnectionGeneration | undefined, options?: ErrorOptions) {
+    super(message, options)
   }
 }
 
@@ -90,10 +102,12 @@ export class RemoteStreamMuxClient {
   /**
    * @param openSocket - selected authenticated carrier; omission uses the browser socket.
    * @param waitForReconnect - answering Clients wait for Connection to replace a lost socket; passive Clients fail later opens immediately.
+   * @param generation - current Connection generation, recorded on each socket-loss failure.
    */
   constructor(
     private readonly openSocket: (path: string) => ConnectionWebSocket = () => new WebSocket(remoteStreamUrl()),
     private readonly waitForReconnect = false,
+    private readonly generation: () => ConnectionGeneration | undefined = () => undefined,
   ) {}
 
   /** Ensure a physical attempt exists, following the current attempt once if needed. */
@@ -109,7 +123,7 @@ export class RemoteStreamMuxClient {
   /** Cancel the current socket or retry wait and start a fresh attempt immediately. */
   reconnect(): void {
     if (!this.running || this.disposed) return
-    const failure = new RemoteStreamCarrierError('api gateway: Remote stream reconnect requested')
+    const failure = this.socketLost('api gateway: Remote stream reconnect requested')
     const pending = this.keepAlive
     this.revision++
     this.failure = undefined
@@ -244,6 +258,32 @@ export class RemoteStreamMuxClient {
   }
 
   /**
+   * Invoke one Gateway unary method through a one-item logical mux stream.
+   * @param endpoint - Typert Remote unary endpoint.
+   * @param payload - endpoint request encoded on the wire.
+   * @param signal - cancellation for this invocation.
+   * @returns the single result item emitted by the Host.
+   */
+  async call(endpoint: string, payload: unknown, signal: AbortSignal): Promise<unknown> {
+    const iterator = this.open(
+      REMOTE_UNARY_STREAM_ENDPOINT,
+      { args: { endpoint, payload } },
+      signal,
+    )[Symbol.asyncIterator]()
+    let ended = false
+    try {
+      const result = await iterator.next()
+      if (result.done) throw new Error('api gateway: unary Remote stream ended without a result')
+      const terminal = await iterator.next()
+      if (!terminal.done) throw new Error('api gateway: unary Remote stream emitted multiple results')
+      ended = true
+      return result.value
+    } finally {
+      if (!ended) await iterator.return(undefined)
+    }
+  }
+
+  /**
    * Permanently stop the carrier, close the physical socket, and fail every
    * active logical stream.
    * @returns once the connection attempt and every physical socket have closed.
@@ -265,7 +305,8 @@ export class RemoteStreamMuxClient {
   }
 
   private async connect(): Promise<ConnectionWebSocket> {
-    const socket = this.openSocket(REMOTE_STREAM_MUX_PATH)
+    const socket = sharedWorkerSocket()
+      ?? this.openSocket(`${apiPrefix()}/remote.mux`)
     const closed = new Promise<void>((resolve) => { socket.addEventListener('close', () => { resolve() }, { once: true }) })
     this.socketClosures.add(closed)
     void closed.then(() => { this.socketClosures.delete(closed) })
@@ -290,12 +331,10 @@ export class RemoteStreamMuxClient {
       }
       const failed = (): void => {
         if (!settled) {
-          rejectCandidate(new RemoteStreamCarrierError(
-            'api gateway: Remote stream WebSocket failed to open',
-          ))
+          rejectCandidate(this.socketLost('api gateway: Remote stream WebSocket failed to open'))
           return
         }
-        const error = new RemoteStreamCarrierError('api gateway: Remote stream WebSocket failed')
+        const error = this.socketLost('api gateway: Remote stream WebSocket failed')
         this.lost(socket, error)
         if (socket.readyState < 2) socket.close()
       }
@@ -304,9 +343,7 @@ export class RemoteStreamMuxClient {
         socket.removeEventListener('error', failed)
         socket.removeEventListener('message', received)
         if (!settled) {
-          rejectCandidate(new RemoteStreamCarrierError(
-            'api gateway: Remote stream WebSocket closed before opening',
-          ))
+          rejectCandidate(this.socketLost('api gateway: Remote stream WebSocket closed before opening'))
           return
         }
         this.lost(socket)
@@ -362,18 +399,20 @@ export class RemoteStreamMuxClient {
       // A terminal frame ends the uplink now, not on the consumer's next read.
       if (frame.type !== 'item') stream.pump?.stop()
     } catch (error) {
-      const failure = new RemoteStreamCarrierError('api gateway: invalid Remote stream frame', { cause: error })
+      const failure = this.socketLost('api gateway: invalid Remote stream frame', { cause: error })
       this.failAll(failure)
       this.lost(socket, failure)
       socket.close(4002, 'invalid Remote stream frame')
     }
   }
 
+  private socketLost(message: string, options?: ErrorOptions): RemoteStreamSocketLostError {
+    return new RemoteStreamSocketLostError(message, this.generation(), options)
+  }
+
   private lost(
     socket: ConnectionWebSocket,
-    error: RemoteStreamCarrierError = new RemoteStreamCarrierError(
-      'api gateway: Remote stream WebSocket closed',
-    ),
+    error: RemoteStreamSocketLostError = this.socketLost('api gateway: Remote stream WebSocket closed'),
   ): void {
     if (this.socket !== socket) return
     this.socket = undefined
@@ -394,7 +433,7 @@ export class RemoteStreamMuxClient {
       (error: unknown) => {
         if (!this.running) return
         const failure = isRemoteStreamCarrierFailure(error) ? error
-          : new RemoteStreamCarrierError('api gateway: Remote stream WebSocket failed to open', { cause: error })
+          : this.socketLost('api gateway: Remote stream WebSocket failed to open', { cause: error })
         if (this.revision === revision) this.failure = failure
         for (const waiter of [...this.waiters]) {
           if (waiter.revision <= revision) waiter.reject(failure)
@@ -417,6 +456,130 @@ export class RemoteStreamMuxClient {
   private send(socket: ConnectionWebSocket, message: RemoteStreamClientMessage): void {
     socket.send(JSON.stringify(message))
   }
+}
+
+/**
+ * Bridge the page-local mux API onto the origin-wide Gateway SharedWorker.
+ * @returns the shared carrier, or undefined where the browser exposes no SharedWorker.
+ */
+/**
+ * Browser API prefix: transport override, then the Host-injected boot global,
+ * then `/api`. Package-internal: the mux client and the unary dispatcher must
+ * address the same channel, and a cross-plugin value import is forbidden here.
+ * @returns the absolute prefix this page addresses.
+ */
+export function apiPrefix(): string {
+  const globals = globalThis as {
+    __DSH_API_PREFIX__?: unknown
+    __DSH_TRANSPORT__?: { apiPrefix?: unknown; streamBaseUrl?: string }
+  }
+  const fromTransport = globals.__DSH_TRANSPORT__?.apiPrefix
+  if (typeof fromTransport === 'string' && fromTransport !== '') return fromTransport
+  const fromGlobal = globals.__DSH_API_PREFIX__
+  if (typeof fromGlobal === 'string' && fromGlobal !== '') return fromGlobal
+  return '/api'
+}
+
+function sharedWorkerSocket(): ConnectionWebSocket | undefined {
+  if (typeof SharedWorker === 'undefined' || typeof location === 'undefined') return undefined
+  return new SharedMuxSocket(new SharedWorker(
+    new URL(`${apiPrefix()}/remote.shared-mux-worker.js`.slice(1), document.baseURI),
+    { type: 'module', name: 'dsh-gateway-mux' },
+  ))
+}
+
+/** The carrier events {@link SharedMuxSocket} raises, named as the Connection carrier does. */
+interface MuxSocketEventMap {
+  readonly open: object
+  readonly error: object
+  readonly close: object
+  readonly message: { readonly data: unknown }
+}
+
+/** Minimal WebSocket-compatible endpoint backed by one SharedWorker MessagePort. */
+class SharedMuxSocket implements ConnectionWebSocket {
+  readyState: number = WebSocket.CONNECTING
+  private readonly port: MessagePort
+  /** Listener table, so the carrier's typed event map replaces the DOM's string one. */
+  private readonly listeners = new Map<keyof MuxSocketEventMap, Set<(event: never) => void>>()
+
+  constructor(worker: SharedWorker) {
+    this.port = worker.port
+    this.port.addEventListener('message', ({ data }: MessageEvent<unknown>) => {
+      if (isWorkerLost(data)) {
+        this.readyState = WebSocket.CLOSED
+        this.emit('close', {})
+        return
+      }
+      this.emit('message', { data: JSON.stringify(data) })
+    })
+    this.port.start()
+    queueMicrotask(() => {
+      if (this.readyState !== WebSocket.CONNECTING) return
+      this.readyState = WebSocket.OPEN
+      this.emit('open', {})
+    })
+  }
+
+  /**
+   * Listen for one carrier event.
+   * @param event - carrier event name.
+   * @param listener - callback for that event.
+   * @param options - whether the callback is removed after its first delivery.
+   */
+  addEventListener<Event extends keyof MuxSocketEventMap>(
+    event: Event,
+    listener: (event: MuxSocketEventMap[Event]) => void,
+    options?: { readonly once?: boolean },
+  ): void {
+    const entry = listener as (event: never) => void
+    const table = this.listeners.get(event) ?? new Set<(event: never) => void>()
+    if (options?.once === true) {
+      const once = (payload: never): void => {
+        table.delete(once)
+        ;(listener as (event: never) => void)(payload)
+      }
+      table.add(once)
+    } else {
+      table.add(entry)
+    }
+    this.listeners.set(event, table)
+  }
+
+  /**
+   * Stop listening for one carrier event.
+   * @param event - carrier event name.
+   * @param listener - callback being withdrawn.
+   */
+  removeEventListener<Event extends keyof MuxSocketEventMap>(
+    event: Event,
+    listener: (event: MuxSocketEventMap[Event]) => void,
+  ): void {
+    this.listeners.get(event)?.delete(listener)
+  }
+
+  send(data: string): void { this.port.postMessage(JSON.parse(data)) }
+
+  close(): void {
+    if (this.readyState === WebSocket.CLOSED) return
+    this.readyState = WebSocket.CLOSED
+    this.port.postMessage({ type: 'disconnect' })
+    this.port.close()
+    this.emit('close', {})
+  }
+
+  /**
+   * Deliver one event to its listeners in registration order.
+   * @param event - carrier event name.
+   * @param payload - event value for that name.
+   */
+  private emit<Event extends keyof MuxSocketEventMap>(event: Event, payload: MuxSocketEventMap[Event]): void {
+    for (const listener of [...this.listeners.get(event) ?? []]) listener(payload as never)
+  }
+}
+
+function isWorkerLost(value: unknown): value is { readonly type: 'lost' } {
+  return typeof value === 'object' && value !== null && (value as { type?: unknown }).type === 'lost'
 }
 
 class StreamInbox {
@@ -530,7 +693,9 @@ function remoteStreamUrl(): string {
   // form against its own document base. A shell-owned Host on another origin
   // supplies that base through the transport.
   const globals = globalThis as { __DSH_TRANSPORT__?: { streamBaseUrl?: string } }
-  const url = new URL(REMOTE_STREAM_MUX_PATH.slice(1), globals.__DSH_TRANSPORT__?.streamBaseUrl ?? document.baseURI)
+  // An embedding that already owns `/api` relocates the channel through the
+  // prefix, so the mux route follows it.
+  const url = new URL(`${apiPrefix()}/remote.mux`.slice(1), globals.__DSH_TRANSPORT__?.streamBaseUrl ?? document.baseURI)
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
   return url.href
 }

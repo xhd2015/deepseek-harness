@@ -6,14 +6,18 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { Scoped } from '@deepseek-ai/dsh-scope'
 import type {
-  LlmAttemptId, LlmCallConfig, LlmFailure, MessageId, ReasoningEffortId, ResolvedRetryPolicy, StreamChunk,
+  FinishReason, LlmAttemptId, LlmCallConfig, MessageId, ReasoningEffortId, ResolvedRetryPolicy, StreamChunk, TokenUsage,
 } from '@deepseek-ai/dsh-llm'
 import type { AgentCancelCause, Session, SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
 export type { AgentCancelCause } from '@deepseek-ai/dsh-session'
 import type { Agent, InboxTarget, ModelSelection } from './types.ts'
 export type { Agent } from './types.ts'
+
+/** Unique identity of one active blocking pause on a live agent. */
+export type AgentPauseId = Branded<'AgentPauseId'>
 import type {} from '@deepseek-ai/dsh-system-prompt'
 declare module '@deepseek-ai/dsh-system-prompt' {
   interface AssembleContext {
@@ -145,8 +149,39 @@ export type PreStepDecision =
     startsRequestSeries?: true
   }
 
-/** Action returned by a listener that owns model-request recovery. */
-export type RequestErrorAction = { kind: 'retry' } | undefined
+/**
+ * Action returned by a listener that decides what follows one finished model-request attempt.
+ * With `beforeResend`, the loop logs the discarded attempt, awaits the callback, and then
+ * sends the request again; a rejection fails the turn. The callback does not run once the
+ * turn is cancelled.
+ */
+export type RequestFinishAction = { kind: 'retry'; beforeResend?: () => Promise<void> } | undefined
+
+/** One finished model-request attempt, as `agent/request-finish` listeners receive it. */
+export interface RequestFinishPayload {
+  /** The agent whose request finished. */
+  agent: Agent
+  /** The turn containing the request. */
+  turn: number
+  /** The step containing the finished attempt. */
+  step: number
+  /** The attempt's id in `agent/assistant-stream` frames. */
+  attemptId: LlmAttemptId
+  /** The call config the loop sent the request with, as logged in its `request/header`. */
+  config: Readonly<LlmCallConfig>
+  /** The finish reason; `error` and `aborted` carry the failure normalized at the final adapter boundary. */
+  reason: FinishReason
+  /** The usage the adapter reported for the attempt; absent when it reported none. */
+  usage?: Readonly<TokenUsage>
+  /** When the loop handed the request to the `llm` service, in epoch milliseconds. */
+  startTime: number
+  /** When the loop finished reading the response stream, in epoch milliseconds; never before `startTime`. */
+  endTime: number
+  /** The policy of the adapter registration that served the request. */
+  retryPolicy: ResolvedRetryPolicy | undefined
+  /** The turn abort signal. */
+  signal: AbortSignal
+}
 
 /** Why a session lifecycle began; seeded creates are `startup`, while persisted loads are `resume`. */
 export type SessionStartSource = 'startup' | 'resume' | 'clear' | 'compact'
@@ -213,6 +248,22 @@ declare module './types.ts' {
     cancel(cause: AgentCancelCause, options?: CancelOptions): void
 
     /**
+   * Suspend the live turn without ending the session: the stream is aborted,
+   * the partial output is kept out of model-visible history, and the turn
+   * closes with the `paused` hook reason. Pending inbox work is kept.
+   * @returns whether a live turn was suspended.
+   */
+    pause(): boolean
+
+    /**
+   * Continue a paused session with no new input. The model sees the durable
+   * history as it stood before the stream was cut, and no user message is
+   * inserted for the continuation.
+   * @returns whether a paused session was resumed.
+   */
+    resumePaused(): boolean
+
+    /**
    * Resolve after the current whole-agent activity reaches quiescence. This
    * follows replacement work started before the observed driver retires,
    * but does not identify the settlement of any particular message.
@@ -230,6 +281,14 @@ declare module './types.ts' {
    * @returns the task promise.
    */
     runMaintenance<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T>
+
+    /**
+     * Wake the driver to consume already-pending inbox input in order without
+     * inserting a new message. Latches behind an active maintenance task or
+     * aborting turn so pending work runs once the agent converges to idle;
+     * no-op when the inbox is empty or the agent is disposed.
+     */
+    wake(): void
 
     /**
    * Route identified input to an inbox boundary and optionally wake the driver.
@@ -269,7 +328,150 @@ declare module './types.ts' {
    * @param message - identified injected context and the source that supplied it.
    */
     inject(message: UserMessage): void
+
+    /**
+     * Inject one batch of transcript events and make the driver act on them.
+     *
+     * The whole batch lands in a single `Session.append` call: one contiguous
+     * seq run, one durability commit, all-or-nothing. Nothing goes through the
+     * inbox, so `user` messages keep their authored position inside the batch
+     * instead of arriving at a step boundary.
+     *
+     * After the commit the driver is told there is work to do even though the
+     * inbox is untouched: an idle agent opens a turn, a running agent takes one
+     * more step. That is what makes "inject, then run" one call rather than an
+     * inject followed by a queued prompt.
+     * @param messages - ordered batch; each entry is a `user`, `thinking`
+     * (reasoning) or `assistant` (text) transcript event.
+     * @returns the committed seqs in batch order, and whether a run was started.
+     * Optional: a test double or a foreign driver may not implement batch
+     * injection at all, and callers must degrade explicitly rather than assume
+     * it exists. The shipped loop driver always provides it.
+     * @throws when the batch is empty, a text is blank, or an assistant event
+     * has no provider/model route.
+     */
+    injectBatch?(messages: readonly InjectedMessage[]): InjectedBatchResult
+
+    /**
+     * Commit one batch of changes to already-produced messages as a single
+     * transcript event, then let the driver act on the edited history.
+     *
+     * The commit is the transaction: a change that names no current surface
+     * message throws before anything is written. Message identity is preserved,
+     * so a client keyed by seq keeps its rows.
+     * @param edits - ordered rewrites and removals.
+     * @param options - whether an idle driver starts a turn on the edited history.
+     * @returns the committed record seq and whether a run was started.
+     * @throws when the batch is empty, a rewrite is blank, or a removal is
+     * malformed.
+     */
+    editBatch?(edits: readonly InjectedMessageEdit[], options?: InjectedEditOptions): InjectedEditResult
   }
+}
+
+/** One transcript event requested through {@link AgentRuntime.injectBatch}. */
+export type InjectedMessageKind = 'user' | 'thinking' | 'assistant' | 'tool-call' | 'tool-result'
+
+/** A batch entry that carries model-visible text. */
+export interface InjectedTextMessage {
+  readonly kind: 'user' | 'thinking' | 'assistant'
+  readonly text: string
+}
+
+/**
+ * A batch entry that asserts the model called a tool.
+ *
+ * `arguments` is the raw JSON string the model would have produced, exactly as
+ * `tool/call` stores it: unparsed, so an injected call and a real one are
+ * indistinguishable to every reader.
+ */
+export interface InjectedToolCall {
+  readonly kind: 'tool-call'
+  /** Tool name, as the registry knows it. */
+  readonly tool: string
+  /** Raw JSON argument object text. */
+  readonly arguments: string
+}
+
+/**
+ * A batch entry that asserts a tool returned a result.
+ *
+ * `call` names the call this answers: either a seq from the same batch (a
+ * `tool-call` entry already listed) or an existing call seq in the session. The
+ * pairing is validated before anything is committed, because a result that
+ * answers no call makes the next request invalid at the provider rather than at
+ * the log.
+ */
+export interface InjectedToolResult {
+  readonly kind: 'tool-result'
+  /** Call seq this result answers. */
+  readonly call: SessionSeq
+  /** Model-visible result text. */
+  readonly text: string
+  /** Whether the call failed; absent means success. */
+  readonly isError?: boolean
+}
+
+/**
+ * One entry of an injected batch. `thinking` becomes an assistant message
+ * carrying a reasoning block, `assistant` an assistant message carrying text,
+ * `user` an ordinary user message, and the two tool forms assert one call and
+ * its result.
+ */
+export type InjectedMessage = InjectedTextMessage | InjectedToolCall | InjectedToolResult
+
+/** One change to an already-produced message. */
+export type InjectedMessageEdit =
+  | {
+    /** Surface node being rewritten; the node keeps this seq. */
+    readonly seq: SessionSeq
+    /** Replacement message text. */
+    readonly text: string
+  }
+  | {
+    /** Surface node removed from model history; the node keeps this seq. */
+    readonly seq: SessionSeq
+    readonly deleted: true
+  }
+
+/** What an edit batch committed, and whether it woke the driver. */
+export interface InjectedEditResult {
+  /** Seq of the committed `message/edit` record. */
+  readonly seq: SessionSeq
+  /** Whether the driver will act on the edited history without another call. */
+  readonly started: boolean
+}
+
+/**
+ * How an edit batch reaches a driver that is not already running.
+ *
+ * A rewrite is normally followed by the model reading the new history, which is
+ * why an idle driver is woken by default. Withdrawal is the opposite intent: the
+ * reader removes a message and does not want a turn to open on what is left, so
+ * it passes `wake: false` and the commit stays a history change only.
+ */
+export interface InjectedEditOptions {
+  /** Whether an idle driver starts a turn on the edited history. Defaults to true. */
+  readonly wake?: boolean
+}
+
+/** What an injected batch committed, and whether it woke the driver. */
+export interface InjectedBatchResult {
+  /**
+   * Committed event seqs, in batch order.
+   *
+   * A batch can produce more events than it has entries: a `tool-result` entry
+   * commits one surface event, while a `tool-call` commits a log-only event that
+   * never appears on the surface. Callers that need to address a specific entry
+   * read {@link callSeqs} or {@link resultSeqs}.
+   */
+  readonly seqs: readonly SessionSeq[]
+  /** Seqs of committed `tool/call` events, in batch order. */
+  readonly callSeqs: readonly SessionSeq[]
+  /** Seqs of committed `tool/result` events, in batch order. */
+  readonly resultSeqs: readonly SessionSeq[]
+  /** Whether the driver will act on the batch without another call. */
+  readonly started: boolean
 }
 
 declare module '@deepseek-ai/cordis' {
@@ -308,6 +510,28 @@ declare module '@deepseek-ai/cordis' {
      * @mode emit
      */
     'agent/status'(this: Scoped<Agent>, payload: { agent: Agent; status: AgentStatus }): void
+    /**
+     * One blocking wait began on a live agent (for example, awaiting an
+     * approval decision or user answer during a turn or maintenance run).
+     * Multiple waits may overlap concurrently; each is paired by `agent/resumed`
+     * with the same `id` when that wait settles, aborts, or expires.
+     * @param payload.agent - the live agent blocked by the wait.
+     * @param payload.id - unique identity of this pause, paired with `agent/resumed`.
+     * Scope-filtered dispatch (`@deepseek-ai/dsh-scope`): agent-scoped listeners receive only that agent.
+     * @mode emit
+     */
+    'agent/paused'(this: Scoped<Agent>, payload: { agent: Agent; id: AgentPauseId }): void
+    /**
+     * One blocking wait previously announced by `agent/paused` ended (settled,
+     * aborted, or timed out). Other overlapping waits on the same agent may
+     * still be active.
+     * @param payload.agent - the agent whose blocking wait ended.
+     * @param payload.id - identity of the pause that ended.
+     * @param payload.cancelled - true when the wait ended because its cancellation signal aborted.
+     * Scope-filtered dispatch (`@deepseek-ai/dsh-scope`): agent-scoped listeners receive only that agent.
+     * @mode emit
+     */
+    'agent/resumed'(this: Scoped<Agent>, payload: { agent: Agent; id: AgentPauseId; cancelled?: boolean }): void
     /**
      * One message entered the live inbox.
      * @param payload.agent - the agent whose inbox changed.
@@ -373,21 +597,25 @@ declare module '@deepseek-ai/cordis' {
     */
     'agent/request'(this: Scoped<Agent>, payload: { agent: Agent; turn: number; step: number; signal: AbortSignal }, next: () => Promise<LlmCallConfig>): Promise<LlmCallConfig>
     /**
-     * Handle one failed model-request attempt before the loop retries or closes
-     * its step. A listener returns `{ kind: 'retry' }` without calling `next()`
-     * when it owns recovery, or calls `next()` to delegate. The default
-     * `undefined` leaves the failure terminal.
-     * @param payload.agent - the agent whose request failed.
-     * @param payload.turn - the turn containing the failed request.
-     * @param payload.step - the step containing the failed request attempt.
-     * @param payload.provider - the provider selected for the failed request.
-     * @param payload.failure - serializable facts normalized at the final adapter boundary.
-     * @param payload.retryPolicy - the policy of the adapter registration that served the failed request.
-     * @param payload.signal - the turn abort signal.
+     * Decide what follows one finished model-request attempt, whatever its
+     * finish reason. A listener returns `{ kind: 'retry' }` without calling
+     * `next()` to make the loop discard the attempt and send the step's request
+     * again, or calls `next()` to delegate. Session changes that the resent
+     * request depends on, such as a compaction, go in the action's
+     * `beforeResend` when the attempt did not fail, so that the log keeps the
+     * discarded attempt ahead of them. With the default `undefined`, a
+     * failed attempt (`error` or `aborted`) ends the step with its failure and
+     * any other attempt becomes the step's assistant message. A failed attempt
+     * is already logged as `assistant/attempt` when listeners run; any other
+     * attempt is logged only after they return. Until then, cancelling the turn
+     * keeps its text and reasoning as an interrupted `assistant/message`, and a
+     * listener that throws makes the loop log it as `assistant/attempt` and
+     * fail the turn with that error.
+     * @param payload - the finished attempt and the turn abort signal.
      * Scope-filtered dispatch (`@deepseek-ai/dsh-scope`): agent-scoped listeners receive only that agent.
      * @mode waterfall
      */
-    'agent/request-error'(this: Scoped<Agent>, payload: { agent: Agent; turn: number; step: number; provider: string; failure: LlmFailure; retryPolicy: ResolvedRetryPolicy | undefined; signal: AbortSignal }, next: () => Promise<RequestErrorAction>): Promise<RequestErrorAction>
+    'agent/request-finish'(this: Scoped<Agent>, payload: RequestFinishPayload, next: () => Promise<RequestFinishAction>): Promise<RequestFinishAction>
     /**
      * Process-local assistant-stream publication. Chunk frames are transient;
      * the loop appends one final v2 `assistant/message` or `assistant/attempt`

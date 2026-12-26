@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import Loader, { type ModuleLoaderV2 } from '@deepseek-ai/cordis-plugin-loader'
+import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import LlmRuntime, { createMessage, createUserMessage, userAgent } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session'
@@ -16,6 +16,7 @@ import { profileComposition } from '../../../settings/settings/tests/profile-com
 import * as LlmPiAi from '@deepseek-ai/dsh-llm-pi-ai'
 import { recordKeyFor } from '../src/auth.ts'
 import { assemble } from './assemble.ts'
+import { sourceModules } from './composition.ts'
 import { closeMockServers, mockServer, textEvents } from './mock-server.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
 
@@ -72,19 +73,7 @@ async function loadComposition(): Promise<{ ctx: Context; settingsPath: string }
     ['@deepseek-ai/dsh-authorization', AuthorizationService],
     ['@deepseek-ai/dsh-llm-pi-ai', LlmPiAi],
   ])
-  const internal: ModuleLoaderV2 = {
-    version: 'v2',
-    loadCache: new Map(),
-    import: (specifier: string) => {
-      if (!modules.has(specifier)) throw new Error(`unexpected Loader import: ${specifier}`)
-      return Promise.resolve(modules.get(specifier))
-    },
-    register(): never { throw new Error('unexpected module hook registration') },
-    getOrCreateModuleJob(): never { throw new Error('unexpected module job creation') },
-    resolveSync(): never { throw new Error('unexpected synchronous module resolution') },
-    load(): never { throw new Error('unexpected module load') },
-  }
-  ctx.loader.internal = internal
+  ctx.loader.internal = sourceModules(modules)
   const patchPath = await profileComposition(ctx, root, configPath)
   return { ctx, settingsPath: patchPath }
 }
@@ -107,6 +96,38 @@ describe('llm-pi-ai real dormant composition', () => {
     const result = await assemble(ctx, { model: 'deepseek-flash', messages: [], sessionId: brandString<SessionId>('loader-session') })
     expect(result.finish).toEqual({ kind: 'stop' })
     expect(server.headers[0]?.['x-request-session']).toBe('loader-session')
+  })
+
+  it('authenticates an exported proxy Responses route with a placeholder credential', async () => {
+    vi.stubEnv('PI_COMPOSITION_KEY', '')
+    const server = await mockServer([{ events: [
+      JSON.stringify({ type: 'response.created', response: { id: 'resp-proxy', model: 'proxy-model' } }),
+      JSON.stringify({ type: 'response.output_item.added', output_index: 0, item: { type: 'message', id: 'msg-proxy', role: 'assistant', content: [] } }),
+      JSON.stringify({ type: 'response.content_part.added', output_index: 0, content_index: 0, part: { type: 'output_text', text: '', annotations: [] } }),
+      JSON.stringify({ type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: 'hello' }),
+      JSON.stringify({ type: 'response.completed', response: { id: 'resp-proxy', status: 'completed', usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } }),
+    ] }])
+    const { ctx, settingsPath } = await loadComposition()
+    await writeFile(settingsPath, [
+      '- id: llm-pi-ai',
+      '  config:',
+      '    providers:',
+      '      llm-proxy-codex:',
+      '        apiKeyEnv: PI_COMPOSITION_KEY',
+      '        api: openai-responses',
+      `        baseURL: ${server.url}/v1`,
+      '        models:',
+      '          - id: proxy-model',
+      '            input: [ text, image ]',
+      '',
+    ].join('\n'))
+    await vi.waitFor(() => {
+      expect(ctx.llm.listProviders().map(provider => provider.id)).toEqual(['llm-proxy-codex'])
+    }, { timeout: 5000 })
+    const result = await assemble(ctx, { provider: 'llm-proxy-codex', model: 'proxy-model', messages: [] })
+    expect(result.message.content).toEqual([{ type: 'text', text: 'hello' }])
+    expect(server.paths).toEqual(['/v1/responses'])
+    expect(server.headers[0]?.authorization).toBe('Bearer key-from-store')
   })
 
   it('boots with zero routes and registers one the moment settings supply a profile', async () => {
@@ -248,7 +269,7 @@ describe('llm-pi-ai real dormant composition', () => {
     expect(server.requests[1]).toMatchObject({
       messages: [
         { role: 'assistant', content: 'partial' },
-        { role: 'user', content: 'continue' },
+        { role: 'user', content: [{ type: 'text', text: 'continue' }] },
       ],
     })
     const followup = server.requests[1] as { messages?: unknown[] }
@@ -307,7 +328,7 @@ describe('llm-pi-ai real dormant composition', () => {
     expect(server.requests[0]).toMatchObject({
       messages: [
         { role: 'assistant', content: 'partial' },
-        { role: 'user', content: 'continue' },
+        { role: 'user', content: [{ type: 'text', text: 'continue' }] },
       ],
     })
   })

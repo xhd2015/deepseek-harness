@@ -117,13 +117,15 @@ async function tornFrame(plaintext: string, accepts: (decoded: string) => boolea
   for (const end of candidateEnds) {
     const candidate = frame.subarray(0, end)
     if (scanZstdFrames(candidate).tornStart !== 0) continue
+    let decoded: string
     try {
-      const decoded = (await decompressZstdPrefix(candidate)).toString('utf8')
-      if (accepts(decoded)) return candidate
-    } catch {
+      decoded = (await decompressZstdPrefix(candidate)).toString('utf8')
+    } catch (_undecodableCut) {
       // Some early cuts precede the first decodable block; keep searching for
       // a cut that exercises partial-plaintext recovery.
+      continue
     }
+    if (accepts(decoded)) return candidate
   }
   throw new Error('test fixture could not produce the requested torn Zstandard frame')
 }
@@ -157,16 +159,18 @@ afterEach(async () => {
 
 runPersistenceContract('jsonl-zstd', async () => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-jsonl-zstd-contract-'))
-  const instance = async (): Promise<{ persistence: SessionPersistence; dispose: () => Promise<void> }> => {
+  const instance = async (): Promise<{ context: Context; persistence: SessionPersistence; dispose: () => Promise<void> }> => {
     const ctx = new Context()
     const fiber = await ctx.plugin(JsonlSessionPersistence, { root })
     return {
+      context: ctx,
       persistence: ctx.sessionPersistence,
       dispose: async () => { await fiber.dispose() },
     }
   }
   const primary = await instance()
   return {
+    context: primary.context,
     persistence: primary.persistence,
     dispose: async () => {
       await primary.dispose()

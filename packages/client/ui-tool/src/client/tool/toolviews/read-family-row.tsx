@@ -7,10 +7,10 @@
 // row assembly lives here once instead of being copied per tool.
 
 import type { ReactNode } from 'react'
-import { IconBrowseOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconBrowseOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ContextMenuBindings } from '@deepseek-ai/dsh-client-ui-context-menu/client'
-import type { ToolFileInjected } from '../file-menu.ts'
-import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
+import { toolFileTarget, type ToolFileInjected } from '../file-menu.ts'
+import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ToolCallViewProps } from '../../contract/slots.ts'
 import { toolRowModel } from '../models/tool-call-model.ts'
 import { ToolRow, type ToolRowProps } from '../components/ToolRow.tsx'
@@ -38,7 +38,7 @@ export type ReadFamilyCard = Pick<ToolRowProps, 'read' | 'image' | 'renderSlot' 
  * @returns the assembled ToolRow.
  */
 export function readFamilyRow(
-  { toolName, block, cwd, home, openFile, resolveFilePath, sessionId, inspect, useDisclosure, t }: ReadFamilyRowProps,
+  { toolName, block, cwd, home, openFile, resolveFilePath, resolveFileHost, sessionId, inspect, useDisclosure, t }: ReadFamilyRowProps,
   card: ReadFamilyCard,
   getTriggerProps: ContextMenuBindings['getTriggerProps'],
 ): ReactNode {
@@ -46,10 +46,8 @@ export function readFamilyRow(
   const path = model.filePath
   return (
     <ToolRow
-      fileContextMenuProps={getTriggerProps(path === undefined ? undefined : () => ({
-        kind: 'file', value: { sessionId, path: resolveFilePath(path),
-          ...(card.filePathLine === undefined ? {} : { line: card.filePathLine }) },
-      }))}
+      fileContextMenuProps={getTriggerProps(path === undefined ? undefined
+        : () => toolFileTarget(sessionId, path, resolveFilePath, resolveFileHost, card.filePathLine))}
       useDisclosure={useDisclosure}
       t={t}
       variant={model.variant}

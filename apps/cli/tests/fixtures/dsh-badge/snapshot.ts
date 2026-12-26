@@ -7,7 +7,7 @@ import { boot, loadOverlayPatches } from '@deepseek-ai/dsh-app-boot'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-skill'
 import type {} from '@deepseek-ai/dsh-tools'
-import { unsupportedModel, unsupportedInbox } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createLiveSession, unsupportedModel, unsupportedInbox } from '@deepseek-ai/dsh-agent-loop-testkit'
 
 const overlayPath = process.argv[2]
 if (overlayPath === undefined) throw new Error('dsh-badge snapshot requires an overlay path')
@@ -27,7 +27,7 @@ const ctx = await boot('dsh-badge-snapshot', rootConfigPath, [
 
 try {
   const agentId = brandString<SessionId>('dsh-badge-snapshot')
-  const session = ctx.sessions.create(agentId, { meta: { cwd: process.cwd() } })
+  const session = await createLiveSession(ctx, { id: agentId, meta: { cwd: process.cwd() } })
   const agent: Agent = {
     ctx,
     id: agentId,
@@ -38,11 +38,13 @@ try {
     status: 'idle',
     send: () => {},
     followup: () => {},
+    wake: () => {},
     steer: () => {},
     inject: () => { throw new Error('dsh-badge snapshot must receive the catalog at the step boundary') },
     cancel: () => {},
     runMaintenance: job => job(new AbortController().signal),
     whenIdle: () => Promise.resolve(),
+    pause: () => false, resumePaused: () => false,
   }
   const decision = await agentEvents(ctx, agent).waterfall(
     'agent/pre-step',

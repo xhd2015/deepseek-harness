@@ -1,6 +1,6 @@
 /** Shared task boards owned by subagent tree roots. */
 
-import { Context, Service } from '@deepseek-ai/cordis'
+import { Context, Service, type Volatile } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
@@ -29,6 +29,9 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
+/** Plain options for direct construction or live settings supplied by Cordis. */
+export type TeamServiceConfig = Config | ReturnType<typeof TeamService.Config>
+
 const DEFAULT_MAX_TASKS = 256
 
 /** Configuration keys removed when Team reused subagent creation and messaging. */
@@ -46,18 +49,18 @@ function positiveLimit(name: string, value: number): number {
 export class TeamService extends TypertRemoteService {
   static inject = ['agents', 'sessions', 'sessionPersistence', 'sessionProjections', 'subagents']
 
-  static Config: z<Config> = z.object({
+  static Config = z.object({
     maxTasks: z.number().step(1).min(1).default(DEFAULT_MAX_TASKS),
-    defaultEnabled: z.boolean().default(false),
+    defaultEnabled: z.boolean().default(false).volatile(),
   })
 
   private projection!: ProjectionHandle<TeamProjectionState>
   private readonly maxTasks: number
-  private readonly defaultEnabled: boolean
+  private readonly defaultEnabled: Volatile<boolean>
   private journal!: TeamJournal
   private tasks!: TeamTaskBoard
 
-  constructor(ctx: Context, config: Config = {}) {
+  constructor(ctx: Context, config: TeamServiceConfig = {}) {
     super(ctx, 'agentTeams')
     for (const key of REMOVED_CONFIG_KEYS) {
       if (Object.hasOwn(config, key)) {
@@ -68,7 +71,8 @@ export class TeamService extends TypertRemoteService {
       }
     }
     this.maxTasks = positiveLimit('maxTasks', config.maxTasks ?? DEFAULT_MAX_TASKS)
-    this.defaultEnabled = config.defaultEnabled ?? false
+    const { defaultEnabled = false } = config
+    this.defaultEnabled = typeof defaultEnabled === 'boolean' ? TeamService.Config({ defaultEnabled }).defaultEnabled : defaultEnabled
   }
 
   protected async [Service.init](): Promise<void> {
@@ -76,14 +80,12 @@ export class TeamService extends TypertRemoteService {
     this.projection = await ctx.sessionProjections.register(teamProjectionDefinition)
     this.journal = new TeamJournal(ctx, this.projection)
     this.tasks = new TeamTaskBoard(ctx, this.journal, this.maxTasks)
-    if (this.defaultEnabled) {
-      ctx.on('agent/created', async ({ agent, source, signal }) => {
-        // Child activation ownership is registered after agent/created settles.
-        if (source !== 'startup' || agent.session.header.origin === 'subagent') return
-        if (this.projection.stateOf(agent.session).enabled !== undefined) return
-        await this.setEnabled(agent, true, signal)
-      })
-    }
+    ctx.on('agent/created', async ({ agent, source, signal }) => {
+      // Child activation ownership is registered after agent/created settles.
+      if (source !== 'startup' || agent.session.header.origin === 'subagent') return
+      if (!this.defaultEnabled.get() || this.projection.stateOf(agent.session).enabled !== undefined) return
+      await this.setEnabled(agent, true, signal)
+    })
   }
 
   /**
@@ -98,8 +100,8 @@ export class TeamService extends TypertRemoteService {
 
   /**
    * Save a root Session's Team selection without stopping children or deleting tasks.
-   * The selection takes effect before awaiting persistence. Tools resolve availability at
-   * step preparation; prompt providers read the selection when evaluated. Task mutations
+   * The selection takes effect before awaiting persistence. The Team tool provider updates the
+   * tree's tools from the logged selection; prompt providers read the selection when evaluated. Task mutations
    * check the current mode when their queued operation starts; admitted operations finish.
    * @param agent - exact live root whose tree receives the selection.
    * @param enabled - selected Team mode.

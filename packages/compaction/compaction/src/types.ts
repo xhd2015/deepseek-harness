@@ -1,5 +1,5 @@
 /**
- * Compaction vocabulary: the result type and the `compaction/*` session events.
+ * Compaction vocabulary: the result type, the checkpoint message source, and the `compaction/*` session events.
  * Those declaration-merged events record the lock and summary inputs without entering the surface, so they are not
  * surface events; a separate replacement `user/message` carries the summary.
  * Backend packages own configuration and retention policy; see the
@@ -7,12 +7,44 @@
  * @module @deepseek-ai/dsh-compaction/types
  */
 
-import type { ContentBlock, TokenUsage } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock, TokenUsage } from '@deepseek-ai/dsh-llm/types'
 import type { CommandId } from '@deepseek-ai/dsh-commands/types'
 import type { SessionSeq } from '@deepseek-ai/dsh-session/types'
 import type { CompactionId } from './brand.ts'
 
 export type { CompactionId }
+
+/**
+ * Resolved pressure budget that admitted an automatic compaction: the context
+ * capacity it was priced against and the token counts it decided with.
+ * Recording it keeps "why did this compaction run" answerable from the log
+ * alone, without re-deriving adapter capacity or request overrides.
+ */
+export interface CompactionBudget {
+  /** Context window of the routed adapter model. */
+  contextWindow: number
+  /** Completion tokens reserved by the routed request, excluded from the message budget. */
+  reservedCompletionTokens: number
+  /** Pressure slack the policy applied below the ratio ceiling. */
+  headroomTokens: number
+  /** Message-budget tokens at or above which pressure compaction triggers. */
+  thresholdTokens: number
+  /** Recent tokens the transaction retains when it selects the compacted span. */
+  retainTokens: number
+}
+
+/** Message source carried by a concrete compaction checkpoint. */
+export type CompactionCheckpointSource = {
+  readonly kind: 'compact-checkpoint'
+  readonly compactionId: CompactionId
+  readonly sourceCommandId?: CommandId
+}
+
+declare module '@deepseek-ai/dsh-llm/types' {
+  interface MessageSourceMap {
+    'compact-checkpoint': CompactionCheckpointSource
+  }
+}
 
 declare module '@deepseek-ai/dsh-session/types' {
   interface SessionEventMap {
@@ -21,7 +53,17 @@ declare module '@deepseek-ai/dsh-session/types' {
      * `compaction/end`. A numbered owner is strictly enclosed by that open turn;
      * `null` identifies a standalone manual transaction between turns.
      */
-    'compaction/start': { compactionId: CompactionId; sourceCommandId?: CommandId; turn: number | null }
+    'compaction/start': {
+      compactionId: CompactionId
+      sourceCommandId?: CommandId
+      turn: number | null
+      /**
+       * The pressure budget an automatic trigger resolved, so the threshold
+       * that admitted this compaction stays reconstructable from the log.
+       * Absent for manual compaction and for triggers that bypass pressure.
+       */
+      budget?: CompactionBudget
+    }
     /**
      * Completed summary, its inputs, and its model call facts — log-only, no surfaceOp.
      * The summary content is in `data.summary`; the actual surface replacement
@@ -37,6 +79,14 @@ declare module '@deepseek-ai/dsh-session/types' {
       summary: ContentBlock[]
       shadowedRange: { start: SessionSeq; end: SessionSeq }
       shadowedSeqs: SessionSeq[]
+      /** Members of `shadowedSeqs` left out of the summary request; absent when the request carried all of them. */
+      omittedSeqs?: SessionSeq[]
+      /**
+       * Budgets under which the summary request carried long tool results
+       * with their middle cut; absent when it carried every result whole.
+       * The replaced nodes themselves are unchanged.
+       */
+      toolResultLimits?: { thresholdChars: number; headChars: number; tailChars: number }
       shadowedTokenCount: number
       /** The provider route that wrote the summary. */
       provider: string

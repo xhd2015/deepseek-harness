@@ -1,6 +1,6 @@
 /** Session-scoped durable image URL cache shared by Conversation targets. */
 import type { Context } from '@deepseek-ai/cordis'
-import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
+import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment/types'
 import type { ISessions, SessionBinding } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { bytesToBase64 } from '@deepseek-ai/dsh-util-crypto'
@@ -113,8 +113,7 @@ export class HistoricalImageCache {
         if (typeof URL.createObjectURL !== 'function') {
           url = `data:${result.value.attachment.mediaType};base64,${bytesToBase64(result.value.data)}`
         } else {
-          const bytes = Uint8Array.from(result.value.data)
-          url = URL.createObjectURL(new Blob([bytes.buffer], { type: result.value.attachment.mediaType }))
+          url = URL.createObjectURL(new Blob([result.value.data], { type: result.value.attachment.mediaType }))
         }
         this.assertLive(key, entry)
         this.urls.add(url)

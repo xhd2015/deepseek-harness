@@ -10,20 +10,26 @@
 import type { RefCallback } from 'react'
 import type {
   InjectFace, PropsLocale, PropsRenderFactories, PropsRenderSlots, PropsRuntime, SlotHookFactory,
-} from '@deepseek-ai/dsh-client-ui-slots'
+} from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { ShortcutCatalogEntry } from '@deepseek-ai/dsh-client-shortcuts/client'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type { ProductEventMap } from '@deepseek-ai/dsh-client-product-analytics/client'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface SlotFactoryMap {
     /** Reuse a registered panel icon in navigation rows and menus. */
     'sidebar.panel.icon': {
       scope: 'root'
       props: SidebarPanelIconOwnerProps & { readonly id: string }
       children: { 'sidebar.panellist': { kind: 'list'; scope: 'root' } }
+    }
+    /** Render a panel's trailing content in its navigation row. */
+    'sidebar.panel.trailing': {
+      scope: 'root'
+      props: SidebarPanelTrailingOwnerProps & { readonly id: string }
+      children: { 'sidebar.panellist.trailing': { kind: 'list'; scope: 'root'; inline: true } }
     }
   }
   interface SlotMap {
@@ -45,6 +51,14 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
      * the sidebar owns the button and resolves its label from list metadata.
      */
     'sidebar.panellist': { kind: 'list'; scope: 'root'; owner: SidebarPanelIconOwnerProps }
+    /**
+     * Non-interactive inline content at the end of a panel's navigation row, registered with the panel's id, such as a
+     * count. The expanded row lays it out after its title, before the space its unpin action takes, so a row without
+     * content keeps its full title width; the collapsed rail shows it over the icon's top trailing corner. It renders
+     * inside the row's button: its text describes that button for assistive technology, so decorative parts are
+     * `aria-hidden`, and it holds no interactive elements.
+     */
+    'sidebar.panellist.trailing': { kind: 'list'; scope: 'root'; inline: true; owner: SidebarPanelTrailingOwnerProps }
     /** Rows of the panel list's More menu; the sidebar shows More only while this list has registrations. */
     'sidebar.panellist.actions': { kind: 'list'; scope: 'root'; owner: SidebarPanelActionsOwnerProps }
     /**
@@ -76,11 +90,10 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
     /**
      * HOC layer around the inner content of the New-session row — the Tooltip
      * and button the shell passes as `children`, rendered only while the Peer
-     * may create Sessions. An occupant receives that content and returns it,
-     * possibly wrapped, together with its own controls, so it decorates the
-     * row without adding a wrapper element. Occupants nest around the content
-     * instead of rendering beside it: one that adds nothing must return
-     * `children`, and with no occupant the content renders unchanged.
+     * may create Sessions. Each occupant can render `children` with its own
+     * controls. Forwarded content sits in `[data-slot-children="sidebar.session.action"]`.
+     * An occupant that adds nothing must return `children`; with no occupant
+     * the content renders directly in the slot anchor.
      * Declared by this package's 'sidebar' entry.
      */
     'sidebar.session.action': { kind: 'hoc'; scope: 'root'; owner: SidebarSessionActionOwnerProps }
@@ -103,6 +116,14 @@ export interface SidebarBrandNameOwnerProps {
 export interface SidebarPanelIconOwnerProps {
   /** Requested square edge in pixels. */
   size: number
+  /** Whether this panel is selected in the main column. */
+  active: boolean
+}
+
+/** Row state supplied to a panel's trailing content. */
+export interface SidebarPanelTrailingOwnerProps {
+  /** Whether the sidebar is expanded; the collapsed rail leaves room for a mark of a few pixels only. */
+  wide: boolean
   /** Whether this panel is selected in the main column. */
   active: boolean
 }
@@ -153,6 +174,8 @@ export interface SidebarPanelActionsOwnerProps {
  * boundary. Business data and actions arrive through the region's own inject.
  */
 export interface SidebarSectionOwnerProps {
+  /** Whether the sidebar is closed, including a drawer that retains its wide layout. */
+  collapsed: boolean
   /** Shell fold-state output: wide renders the full browser, rail the icon column. */
   wide: boolean
   /** Ensure the sidebar is visible; safe to call while already expanded. */
@@ -164,7 +187,8 @@ export interface SectionScroller {
   /**
    * Ref callback for the occupant's own vertical scroller. While bound, wheel scrolling over
    * the sidebar viewport moves the navigation away first and then continues into this element;
-   * scrolling up returns this element to its top before the navigation reappears.
+   * scrolling up returns this element to its top before the navigation reappears. The sidebar
+   * sets `data-sidebar-scrollbar-quiet` on this element while the pointer is outside the column.
    */
   readonly bindScrollerRef: RefCallback<HTMLElement>
 }

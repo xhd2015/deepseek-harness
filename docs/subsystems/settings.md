@@ -14,6 +14,12 @@ A form namespace is the local id of a uniquely addressed entry in the active pro
 
 `settings/document-updated` invalidates form descriptors after Loader configuration changes. It is a UI notification; consumers use `loader/volatile-update` only when they need to refresh registration facts.
 
+## Model catalog
+
+`models/catalog` returns a `ModelCatalog` for the current Host generation, independent of any Session or Session projection. It lists the deployment default, routable provider IDs, models grouped by provider, and per-provider lookup failures.
+
+When `ctx.auxiliaryModel` is available, `auxiliarySlots` lists active auxiliary tasks and is empty if none are registered. The Host omits this field when the service is absent. The Host previews Automatic from the same listings in `auxiliaryAutomatic`. A fixed pair identifies the preferred route, `primary` follows the current Session’s model, and `null` means a required provider lookup failed. The preview starts no extra discovery.
+
 <!-- BEGIN GENERATED cordis-surface (gen-cordis-catalog.ts) — do not edit between markers -->
 
 <a id="cordis-surface"></a>
@@ -21,6 +27,57 @@ A form namespace is the local id of a uniquely addressed entry in the active pro
 ## Cordis API
 
 Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnpm run verify-cordis-catalog` in doc-sync; regenerate with `pnpm run gen-cordis-catalog`) — the language sides differ only in locale-specific paired document paths. Signature blocks use a `ts cordis-catalog` fence and keep the original source JSDoc; dispatch modes are defined in the [primer](../cordis-primer.md#dispatch-modes), and the framework-inherited `ctx` API lives in [cordis-api/inherited.md](../cordis-api/inherited.md).
+
+<a id="ctxforkmodelcontroller--forkmodelcontroller"></a>
+
+### `ctx.forkModelController` — `ForkModelController`
+
+Endpoints this fork adds to the `models` namespace owned by the upstream controller.
+
+The Gateway resolves an endpoint by namespace and method across every Service, so a second Service on the same namespace keeps the wire names `models/selectDefaultModel` and `models/refreshModelCatalog` while the upstream controller keeps only its own endpoints.
+
+```ts cordis-catalog
+/**
+ * Persist the deployment default model without addressing a Session.
+ * @param request - provider, model, and optional reasoning effort.
+ * @returns the normalized selection after the default is durable.
+ */
+@Remote async selectDefaultModel(request: ModelCatalogSelection): Promise<{ selected: ModelCatalogSelection }>
+
+/**
+ * Re-read every provider's model listing before describing the catalog.
+ * @returns the refreshed provider-grouped catalog.
+ */
+@Remote async refreshModelCatalog(): Promise<ModelCatalog>
+```
+
+Types: [ModelCatalogSelection](session.md)
+
+Source: [`packages/xhd2015-fork/models-rpc/src/index.ts`](../../packages/xhd2015-fork/models-rpc/src/index.ts)
+
+<a id="ctxmodelcontroller--modelcontroller"></a>
+
+### `ctx.modelController` — `ModelController`
+
+Global model selection API over the LLM registry and the configured Agent default.
+
+```ts cordis-catalog
+/**
+ * Make the default an account model after login when no provider API key is configured.
+ * A saved default naming a listed account model is retained with its reasoning effort.
+ * @returns after saving the first available model or retaining the existing default.
+ */
+@Remote async initializeDefaultModel(): Promise<void>
+
+/**
+ * Describe every currently routable model for Host-generation selectors.
+ * @returns the deployment default, routable provider IDs, models and failures by provider,
+ * and active auxiliary tasks when the auxiliary model service is available.
+ */
+@Remote catalog(): Promise<ModelCatalog>
+```
+
+Source: [`packages/api/settings-controller/src/models.ts`](../../packages/api/settings-controller/src/models.ts)
 
 <a id="ctxsettings--settingsforms"></a>
 

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /** File-operation contributions survive removal of application-opening providers. */
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { MenuRegistry } from '@deepseek-ai/dsh-client-ui-context-menu/src/client/registry.ts'
 import { SlotTestRuntime } from '@deepseek-ai/dsh-client-test-runtime'
@@ -27,8 +27,8 @@ it('contributes file and image operations without open-in-app and withdraws them
     stat: async () => ({ ok: true, value: { absolutePath: '/workspace/image.png' } }),
     readBytes,
   }
-  const session = { openWorkspacePath: vi.fn() }
-  runtime.remote.provideNamespaces({ workspaceFiles, session })
+  const desktopFiles = { open: vi.fn() }
+  runtime.remote.provideNamespaces({ workspaceFiles, desktopFiles })
   const fiber = ctx.plugin({ apply })
   await fiber.await()
   try {
@@ -52,7 +52,13 @@ it('contributes file and image operations without open-in-app and withdraws them
     downloading.select('file-actions.file/download')
     await vi.waitFor(() => { expect(notify).toHaveBeenCalledWith('menu.downloadStarted', true, undefined) })
     expect(save).toHaveBeenCalledOnce()
-    expect(readBytes).toHaveBeenCalledWith(brandString<SessionId>('files'), 'report.txt', {}, expect.any(AbortSignal))
+    expect(readBytes).toHaveBeenCalledWith(brandString<SessionId>('files'), { path: 'report.txt' }, {}, expect.any(AbortSignal))
+    const remoteDownloading = registry.resolve({ kind: 'file', value: { sessionId: brandString<SessionId>('files'), hostId: 'dev-01', path: '/srv/report.txt' } })
+    await remoteDownloading.ready
+    remoteDownloading.select('file-actions.file/download')
+    await vi.waitFor(() => { expect(readBytes).toHaveBeenCalledTimes(2) })
+    expect(readBytes).toHaveBeenLastCalledWith(brandString<SessionId>('files'), { hostId: 'dev-01', path: '/srv/report.txt' }, {}, expect.any(AbortSignal))
+    remoteDownloading.dispose()
     save.mockRestore()
     const image = registry.resolve({ kind: 'image', value: { url: 'https://example.com/image.png' } })
     await image.ready

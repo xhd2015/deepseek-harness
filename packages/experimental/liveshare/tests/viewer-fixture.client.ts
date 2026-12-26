@@ -16,26 +16,28 @@ import {
 } from '@deepseek-ai/dsh-llm/message'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { RemoteAccessFrame, RemoteAccessGrant } from '@deepseek-ai/dsh-api-remote-access/client'
-import type { MessageId, ReasoningEffortId, ToolCallId } from '@deepseek-ai/dsh-llm/types'
 import type {
   AssistantMessage,
   ContentBlock,
+  MessageId,
   MessageSource,
+  ReasoningEffortId,
   StreamChunk,
   TokenUsage,
+  ToolCallId,
   ToolResultMessage,
   UserMessage,
-} from '@deepseek-ai/dsh-llm'
+} from '@deepseek-ai/dsh-llm/types'
 import type { LlmAttemptId } from '@deepseek-ai/dsh-llm/types'
 import {
   AssistantStreamAccumulator,
   expandAssistantStream,
   type AssistantStreamRecord,
 } from '@deepseek-ai/dsh-llm/assistant-stream'
-import type { AttachmentIdType, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
+import type { AttachmentId, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment/types'
 import type { RetryId } from '@deepseek-ai/dsh-llm-retry/types'
 import type { SessionTitleEventData, SessionTitleProviderId } from '@deepseek-ai/dsh-session-title/types'
-import type {} from '@deepseek-ai/dsh-agent'
+import type {} from '@deepseek-ai/dsh-agent/types'
 import type {} from '@deepseek-ai/dsh-tool-present/types'
 import type {
   SessionEvent,
@@ -53,12 +55,12 @@ import type { CommandDefinitionId, CommandId, CommandDescriptor, CommandExecutio
 import type { CredentialInfo } from '@deepseek-ai/dsh-credentials/types'
 import type { DirectoryListing as FixtureDirectoryListing } from '@deepseek-ai/dsh-host-directory-picker/types'
 import type { SettingsDescribeValue, SettingsNamespaceView } from '@deepseek-ai/dsh-settings/types'
-import { deriveEventMessage, foldSurface } from '@deepseek-ai/dsh-session/surface'
+import { deriveEventMessage, isAppendSurfaceEvent } from '@deepseek-ai/dsh-session/types'
 import type {
   ClientConnectionRpc, ConnectionRpcFailure, ConnectionRpcResult, RpcResult,
 } from '@deepseek-ai/dsh-client-connection/client'
 
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     /** Fixture-authored context injection, namespaced as the v3-to-v4 migration names external producers. */
     'plugin:fixture': { kind: 'plugin:fixture' }
@@ -239,9 +241,9 @@ interface FixtureFollowRequest {
   readonly assistantStream?: true
 }
 
-interface FixturePageRequest {
+interface FixtureEventsRequest {
   readonly address: FixtureSessionAddress
-  readonly throughSeq: number
+  readonly throughSeq?: number
   readonly beforeSeq?: number
   readonly maxMessages?: number
   readonly turnWindow?: FixtureTurnWindow
@@ -428,14 +430,21 @@ export interface FixtureViewerGrant {
  * only the write answers; the read rows keep the scripted snapshot shaped like the real one.
  */
 const FIXTURE_SESSION_READS = [
-  'commands/list', 'goals/get', 'session/attachment', 'session/control', 'session/follow', 'session/list',
-  'session/page', 'session/projections', 'skills/list', 'workspace/follow',
+  'agentPresets/label',
+  'commands/list', 'fileReferences/list', 'goals/get', 'goals/edit',
+  'goals/clear', 'goals/complete', 'goals/create', 'goals/pause', 'goals/resume', 'job/list', 'job/follow',
+  'session/attachment', 'session/control', 'session/follow', 'session/list',
+  'session/events', 'session/projections', 'sessionReferenceResolver/candidates', 'skills/list',
+  'userQuestions/answer', 'userQuestions/attachWait', 'workspace/follow',
 ] as const
 
 /** Endpoint actions the owner's share policy allows a reader on the global resource. */
 const FIXTURE_GLOBAL_READS = [
   'commands/list', 'llm/listConfigurableProviders', 'llm/listProviders',
-  'session/canOpenWorkspacePath', 'session/control', 'session/list', 'session/modelCatalog', 'workspace/follow',
+  'productAnalytics/enabled', 'productAnalytics/report', 'productAnalytics/watchPolicy',
+  'speech/cancelPreparation', 'speech/catalog', 'speech/follow', 'speech/prepare', 'speech/transcribe',
+  'desktopFiles/canOpen', 'session/control', 'session/list', 'models/catalog', 'pluginEvents/follow',
+  'workspace/follow',
 ] as const
 
 type FixtureControlFrame =
@@ -462,10 +471,7 @@ type FixturePromptPart =
 
 interface FixtureSessionApi {
   list(request: { readonly cursor?: string }): Promise<ConnectionRpcResult<unknown>>
-  search(
-    request: { readonly query: string },
-    signal: AbortSignal,
-  ): Promise<ConnectionRpcResult<unknown>>
+  searchStream(request: { readonly query: string }, signal: AbortSignal): AsyncGenerator
   create(request: {
     readonly workspaceId?: WorkspaceId
     readonly cwd?: string
@@ -474,13 +480,7 @@ interface FixtureSessionApi {
   }): Promise<ConnectionRpcResult<unknown>>
   rename(request: { readonly sessionId: SessionId; readonly title: string }): Promise<ConnectionRpcResult<unknown>>
   fork(request: { readonly sessionId: SessionId; readonly atSeq?: number }): Promise<ConnectionRpcResult<unknown>>
-  history(request: {
-    readonly sessionId: SessionId
-    readonly throughSeq?: number
-    readonly beforeSeq?: number
-    readonly maxMessages?: number
-    readonly turnWindow?: FixtureTurnWindow
-  }): Promise<ConnectionRpcResult<unknown>>
+  events(request: FixtureEventsRequest): Promise<ConnectionRpcResult<unknown>>
   selectModel(request: {
     readonly sessionId: SessionId
     readonly provider: string
@@ -542,6 +542,8 @@ type WorkspaceFollowFrame =
     readonly type: 'baseline'
     readonly value: {
       readonly items: readonly WorkspaceView[]
+      /** Saved environments the reader may see; this fixture delivers none. */
+      readonly environments: readonly []
       readonly archivedSessionIds: readonly SessionId[]
       readonly pinnedSessionIds: readonly SessionId[]
     }
@@ -665,7 +667,7 @@ const TERMINAL_OUTPUT_FIXTURE = [
  */
 const SEARCH_MATCHES_FIXTURE: { path: string; matches: { lineNumber: number; line: string }[] }[] = [
   {
-    path: 'packages/client/ui-primitives/src/SearchBlock.tsx',
+    path: 'packages/client/ui-primitives/src/client/SearchBlock.tsx',
     matches: [
       { lineNumber: 16, line: 'export const DEFAULT_SEARCH_MAX_LINES = 16' },
       { lineNumber: 138, line: 'export function SearchBlock(props: SearchBlockProps) {' },
@@ -700,8 +702,8 @@ const SEARCH_MATCHES_TEXT = [
 ].join('\n')
 
 const SEARCH_PATHS_FIXTURE = [
-  'packages/client/ui-primitives/src/SearchBlock.tsx',
-  'packages/client/ui-primitives/src/SearchBlock.module.css',
+  'packages/client/ui-primitives/src/client/SearchBlock.tsx',
+  'packages/client/ui-primitives/src/client/SearchBlock.module.css',
   'packages/client/ui-tool/src/client/tool/models/search-card-model.ts',
   'packages/client/ui-tool/src/client/tool/toolviews/search-row.tsx',
   'packages/client/ui-tool/tests/search-card.client.spec.tsx',
@@ -728,7 +730,7 @@ const READ_SAMPLE_SOURCE = [
   'const marker = "fixture read sample"',
 ]
 const READ_SAMPLE_LINES = READ_SAMPLE_SOURCE.map((text, index) => ({ number: READ_SAMPLE_FIRST_LINE + index, text }))
-const READ_SAMPLE_PATH = 'packages/client/ui-primitives/src/ReadBlock.tsx'
+const READ_SAMPLE_PATH = 'packages/client/ui-primitives/src/client/ReadBlock.tsx'
 const READ_SAMPLE_TOTAL = 180
 const READ_SAMPLE_LAST_LINE = READ_SAMPLE_FIRST_LINE + READ_SAMPLE_SOURCE.length - 1
 const READ_SAMPLE_TEXT = [
@@ -794,7 +796,7 @@ const OPENAI_REASONING = {
   defaultEffort: 'medium',
 }
 
-/** Catalog served by `session/modelCatalog` (fresh copies per call). */
+/** Catalog served by `models/catalog` (fresh copies per call). */
 function fixtureModelGroups(): ModelProviderGroup[] {
   return [
     {
@@ -829,7 +831,7 @@ function sid(id: string): SessionId {
 
 const FIXTURE_IMAGE_DATA = 'iVBORw0KGgoAAAANSUhEUgAAAKAAAABaCAYAAAA/xl1SAAAAvklEQVR42u3SMQ0AAAjAMIyhELM4AAe8PD1qYFlk9cCXEAEDYkAwIAYEA2JAMCAGBANiQDAgBgQDYkAwIAYEA2JAMCAGBANiQDAgBgQDYkAwIAYEA2JAMCAGxIBCYEAMCAbEgGBADAgGxIBgQAwIBsSAYEAMCAbEgGBADAgGxIBgQAwIBsSAYEAMCAbEgGBADAgGxIAYEAyIAcGAGBAMiAHBgBgQDIgBwYAYEAyIAcGAGBAMiAHBgBgQDIgB4bYWLb6pnOb1xAAAAABJRU5ErkJggg=='
 const FIXTURE_IMAGE_REF: ImageAttachmentRef = {
-  attachmentId: 'fixture:image' as AttachmentIdType,
+  attachmentId: 'fixture:image' as AttachmentId,
   mediaType: 'image/png',
   bytes: 247,
   width: 160,
@@ -1465,6 +1467,7 @@ function estimateFixtureContent(blocks: readonly ContentBlock[]): number {
  * Fixture parallel of token-meter's heuristic context-composition projection.
  * The system prompt is the system-role surface node; it prices as text plus
  * role framing with no block overhead and stays out of the message figure.
+ * Every fixture message enters by append, so append events are the whole surface.
  */
 function contextBreakdownOf(log: readonly SessionEvent[]): FixtureContextBreakdownProjection {
   const headerEvent = log.findLast(event => event.type === 'request/header')
@@ -1473,9 +1476,8 @@ function contextBreakdownOf(log: readonly SessionEvent[]): FixtureContextBreakdo
     : headerEvent.data.header
   let systemTokens = 0
   let messageTokens = 0
-  for (const seq of foldSurface(log).nodes) {
-    const event = log[seq]
-    if (event === undefined) continue
+  for (const event of log) {
+    if (!isAppendSurfaceEvent(event)) continue
     const message = deriveEventMessage(event)
     if (message === null) continue
     if (message.role === 'system') {
@@ -1803,27 +1805,40 @@ function phraseMatch(document: readonly FixtureSearchToken[], phrase: readonly s
   return { count, start: firstStart, end: firstEnd }
 }
 
-/** Match-centered fixture excerpt, bounded by Unicode code points for the sidebar. */
-function searchSnippet(value: string, matchStart: number, matchEnd: number): string {
+/** Match-centered fixture excerpt, bounded by Unicode code points, with the first match's UTF-16 range. */
+function searchSnippet(value: string, matchStart: number, matchEnd: number): {
+  readonly snippet: string
+  readonly highlights: readonly { readonly start: number; readonly end: number }[]
+} {
   const characters = Array.from(value)
-  if (characters.length <= 120) return value
   const boundedStart = Math.min(Math.max(0, matchStart), characters.length - 1)
   const boundedEnd = Math.min(
     characters.length,
     Math.max(boundedStart + 1, matchEnd),
   )
-  const center = Math.floor((boundedStart + boundedEnd) / 2)
-  let start = Math.min(
-    characters.length - 118,
-    Math.max(0, center - Math.floor(118 / 2)),
-  )
-  let end = start + 118
-  if (start === 0) {
-    end = 119
-  } else if (end === characters.length) {
-    start = characters.length - 119
+  let start = 0
+  let end = characters.length
+  if (characters.length > 120) {
+    const center = Math.floor((boundedStart + boundedEnd) / 2)
+    start = Math.min(
+      characters.length - 118,
+      Math.max(0, center - Math.floor(118 / 2)),
+    )
+    end = start + 118
+    if (start === 0) {
+      end = 119
+    } else if (end === characters.length) {
+      start = characters.length - 119
+    }
   }
-  return `${start > 0 ? '…' : ''}${characters.slice(start, end).join('')}${end < characters.length ? '…' : ''}`
+  const prefix = start > 0 ? '…' : ''
+  const units = (from: number, to: number): number => characters.slice(from, to).join('').length
+  const highlightStart = prefix.length + units(start, Math.max(start, boundedStart))
+  const highlightEnd = highlightStart + units(Math.max(start, boundedStart), Math.min(end, boundedEnd))
+  return {
+    snippet: `${prefix}${characters.slice(start, end).join('')}${end < characters.length ? '…' : ''}`,
+    highlights: highlightEnd > highlightStart ? [{ start: highlightStart, end: highlightEnd }] : [],
+  }
 }
 
 interface FixtureSearchCandidate {
@@ -1951,8 +1966,6 @@ export interface FixtureOptions {
   dropSessionCreateResponse?: boolean
   /** Order of the two successful create frames. */
   createFrameOrder?: 'session-first' | 'workspace-first'
-  /** Announce one Agent write to `notes/demo.txt` shortly after a `workspaceFiles/changes` stream opens. */
-  fileChanges?: boolean
   /**
    * Present a fork as the reading viewer's own branch of the shared Session: the child carries the
    * branch facts a Host publishes for a viewer's fork, so the client exercises the deployed shape.
@@ -1971,16 +1984,6 @@ export interface FixtureOptions {
   /** Have one fixture turn declare workspace files for the Host desktop, as the `present` tool does. */
   presented?: boolean
 }
-
-/** File observation payload, mirrored so this Client fixture names no Host package. */
-type FixtureWorkspaceFileChange =
-  | { readonly absolutePath: string; readonly version: string }
-  | { readonly absolutePath: string; readonly absent: true }
-
-/** Host subscription acknowledgement followed by file observations. */
-type FixtureWorkspaceFileWatchFrame =
-  | { readonly kind: 'ready' }
-  | { readonly kind: 'change'; readonly change: FixtureWorkspaceFileChange }
 
 /** Inbox pump shared by both stream generators (FrameQueue pattern: ONE abort listener hung
  *  outside the loop — a per-iteration {once:true} listener never fires for non-final rounds and
@@ -2217,6 +2220,7 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
     type: 'baseline',
     value: {
       items: workspaces.map(workspaceSnapshot),
+      environments: [],
       archivedSessionIds: [...archivedSessionIds],
       pinnedSessionIds: [...pinnedSessionIds],
     },
@@ -2698,157 +2702,6 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
           }
         })
       return { ok: true, value }
-    },
-  }
-
-  /**
-   * Workspace text reads under `?fixture`.
-   *
-   * The sample content is deliberately more than one shape: the panel's states
-   * (text, oversized, unreadable) are only demonstrable if the fixture can
-   * produce each of them, and a preview that can only ever succeed hides its
-   * own failure rendering.
-   */
-  // The Session workspace the replayed conversation writes into: `list` walks a
-  // fixed tree under it so the file-tree tab has directories, files, one entry
-  // of neither kind, and one cut listing to draw.
-  const WORKSPACE_FILES_ROOT = '/tmp/fixture'
-  type FixtureWorkspaceEntry = { name: string; type: 'file' | 'directory' | 'other'; size?: number }
-  const workspaceFileTree = new Map<string, FixtureWorkspaceEntry[]>([
-    ['', [
-      { name: '.gitignore', type: 'file', size: 24 },
-      { name: 'dev.sock', type: 'other' },
-      { name: 'notes', type: 'directory' },
-      { name: 'package.json', type: 'file', size: 512 },
-      { name: 'README.md', type: 'file', size: 640 },
-      { name: 'src', type: 'directory' },
-    ]],
-    ['notes', [
-      { name: 'demo.txt', type: 'file', size: 14 },
-      { name: 'new-demo.txt', type: 'file', size: 14 },
-    ]],
-    ['src', [
-      { name: 'config.ts', type: 'file', size: 211 },
-      { name: 'index.ts', type: 'file', size: 88 },
-      { name: 'lib', type: 'directory' },
-    ]],
-    ['src/lib', Array.from({ length: 24 }, (_, index) => ({
-      name: `module-${String(index + 1).padStart(2, '0')}.ts`,
-      type: 'file' as const,
-      size: 96 + index,
-    }))],
-  ])
-  /** Resolve a `list` argument to its workspace-relative path, or undefined when it leaves the root. */
-  const workspaceFilePath = (path: string): string | undefined => {
-    const segments: string[] = []
-    for (const segment of (path.startsWith('/') ? path : `${WORKSPACE_FILES_ROOT}/${path}`).split('/')) {
-      if (segment === '' || segment === '.') continue
-      if (segment === '..') {
-        segments.pop()
-        continue
-      }
-      segments.push(segment)
-    }
-    const absolute = `/${segments.join('/')}`
-    if (absolute !== WORKSPACE_FILES_ROOT && !absolute.startsWith(`${WORKSPACE_FILES_ROOT}/`)) return undefined
-    return absolute.slice(WORKSPACE_FILES_ROOT.length + 1)
-  }
-  // Page cap mirrored from the Host default so an over-limit request fails here too.
-  const WORKSPACE_FILE_PAGE_LINES = 5000
-  /**
-   * Sample text for any readable path: a heading plus two lines of copy. The
-   * replayed conversation's `demo` files, and any `huge` path, run past two
-   * default pages so paging can be exercised without a real workspace.
-   */
-  const workspaceFileLines = (path: string): string[] => {
-    const name = path.slice(path.lastIndexOf('/') + 1)
-    const head = [`# ${name}`, '', 'fixture 模式下的示例文本，用于验收侧栏的文本预览。', '真实构建从工作区读取同名文件。']
-    return path.includes('demo') || path.includes('huge')
-      ? [...head, ...Array.from({ length: 12_000 }, (_, index) => `第 ${index + 5} 行：用于验收分页与滚动的长文本样本。`)]
-      : head
-  }
-  const workspaceFileRemotes = {
-    list(path: string): ConnectionRpcResult<{
-      path: string
-      entries: readonly FixtureWorkspaceEntry[]
-      truncated: boolean
-    }> {
-      if (path.length === 0) {
-        return { ok: false, error: { code: 'gateway/bad-request', message: 'path is required', details: {} } }
-      }
-      const relative = workspaceFilePath(path)
-      if (relative === undefined) {
-        return {
-          ok: false,
-          error: { code: 'workspace-file/outside-workspace', message: `${path} is outside the workspace`, details: { path } },
-        }
-      }
-      const entries = workspaceFileTree.get(relative)
-      if (entries === undefined) {
-        const cut = relative.lastIndexOf('/')
-        const name = relative.slice(cut + 1)
-        const sibling = workspaceFileTree.get(cut === -1 ? '' : relative.slice(0, cut))?.find(entry => entry.name === name)
-        if (sibling === undefined) {
-          return { ok: false, error: { code: 'workspace-file/not-found', message: `no entry at ${path}`, details: { path } } }
-        }
-        return {
-          ok: false,
-          error: {
-            code: 'workspace-file/not-directory',
-            message: `${path} is a ${sibling.type}`,
-            details: { path, kind: sibling.type === 'file' ? 'file' : 'other' },
-          },
-        }
-      }
-      return { ok: true, value: { path: relative, entries, truncated: relative === 'src/lib' } }
-    },
-    read(path: string, range: { offset?: number; limit?: number }): ConnectionRpcResult<{
-      absolutePath: string
-      version: string
-      bytes: number
-      offset: number
-      text: string
-      lines: number
-      eof: boolean
-    }> {
-      const located = workspaceFileRemotes.stat(path)
-      if (!located.ok) return located
-      const offset = range.offset ?? 1
-      const limit = range.limit ?? WORKSPACE_FILE_PAGE_LINES
-      if (!Number.isInteger(offset) || offset < 1 || !Number.isInteger(limit) || limit < 1 || limit > WORKSPACE_FILE_PAGE_LINES) {
-        return { ok: false, error: { code: 'gateway/bad-request', message: 'offset and limit must be positive integers within the page cap', details: {} } }
-      }
-      const lines = workspaceFileLines(path)
-      const page = lines.slice(offset - 1, offset - 1 + limit)
-      return {
-        ok: true,
-        value: {
-          ...located.value,
-          offset,
-          text: page.join('\n'),
-          lines: page.length,
-          eof: offset - 1 + limit >= lines.length,
-        },
-      }
-    },
-    stat(path: string): ConnectionRpcResult<{ absolutePath: string; version: string; bytes: number }> {
-      if (path.length === 0) {
-        return { ok: false, error: { code: 'gateway/bad-request', message: 'path is required', details: {} } }
-      }
-      if (path.endsWith('.png') || path.endsWith('.bin')) {
-        return {
-          ok: false,
-          error: { code: 'workspace-file/not-text', message: `${path} is not UTF-8 text`, details: { path } },
-        }
-      }
-      return {
-        ok: true,
-        value: {
-          absolutePath: path.startsWith('/') ? path : `/${path}`,
-          version: 'fx-v1',
-          bytes: new TextEncoder().encode(workspaceFileLines(path).join('\n')).byteLength,
-        },
-      }
     },
   }
 
@@ -3392,20 +3245,13 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
     list: _request => sessionOk({
       items: [...sessions].sort((a, b) => b.updatedAt - a.updatedAt).map(viewerRow),
     }),
-    search: (request, signal) => {
-      if (signal.aborted) {
-        return sessionErr({
-          code: 'gateway/cancelled',
-          message: 'fixture session search was aborted',
-          details: {},
-        })
-      }
+    async *searchStream(request, signal) {
+      signal.throwIfAborted()
       const query = searchTokenSpans(request.query).tokens.map(token => token.value)
       const matches = sessions.flatMap((summary) => {
         const log = logs.get(summary.sessionId) ?? []
-        const current = new Set(foldSurface(log).nodes)
         const best = log.flatMap((event): FixtureSearchCandidate[] => {
-          if (!current.has(event.seq)) return []
+          if (!isAppendSurfaceEvent(event)) return []
           const eventText = searchEventText(event)
           const document = searchTokenSpans(eventText)
           const match = phraseMatch(document.tokens, query)
@@ -3423,13 +3269,13 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
         }).sort(compareSearchCandidates)[0]
         return best === undefined ? [] : [best]
       }).sort(compareSearchCandidates)
-      return sessionOk({
-        items: matches.slice(0, FIXTURE_SESSION_SEARCH_RESULT_LIMIT).map(match => ({
-          sessionId: match.sessionId,
-          snippet: searchSnippet(match.text, match.matchStart, match.matchEnd),
-        })),
-        hasMore: matches.length > FIXTURE_SESSION_SEARCH_RESULT_LIMIT,
-      })
+      for (const match of matches.slice(0, FIXTURE_SESSION_SEARCH_RESULT_LIMIT)) {
+        yield {
+          type: 'matches',
+          items: [{ sessionId: match.sessionId, field: 'response', ...searchSnippet(match.text, match.matchStart, match.matchEnd) }],
+        }
+      }
+      yield { type: 'done', hasMore: matches.length > FIXTURE_SESSION_SEARCH_RESULT_LIMIT, available: true, complete: true }
     },
     create: async (request) => {
       const workspace = request.workspaceId === undefined
@@ -3589,8 +3435,9 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
       }
       return sessionOk({ sessionId: child.sessionId })
     },
-    history: async (request) => {
-      const log = logs.get(request.sessionId) ?? []
+    events: async (request) => {
+      const sessionId = request.address.kind === 'session' ? request.address.sessionId : request.address.childSessionId
+      const log = logs.get(sessionId) ?? []
       const throughSeq = request.throughSeq ?? log.length - 1
       const boundedLog = log.slice(0, throughSeq + 1)
       // Snapshot at request time, then deliver after the transit delay.
@@ -3600,7 +3447,7 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
       const delay = historyDelayMs
       if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay))
       if (doomed) throw new Error('fixture: simulated history transport failure')
-      return sessionOk(page)
+      return sessionOk({ cursor: throughSeq, ...page })
     },
     selectModel: (request) => {
       const selected: ModelSelection = {
@@ -3649,7 +3496,7 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
       const durable: ContentBlock[] = content.map((block) => {
         if (block.type === 'text') return block
         const attachment: ImageAttachmentRef = {
-          attachmentId: `fixture:${randomUuid()}` as AttachmentIdType,
+          attachmentId: `fixture:${randomUuid()}` as AttachmentId,
           mediaType: block.mediaType,
           bytes: Math.max(
             1,
@@ -3885,27 +3732,6 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
     }
   }
 
-  async function* openWorkspaceFileChanges(signal: AbortSignal): AsyncGenerator<FixtureWorkspaceFileWatchFrame> {
-    signal.throwIfAborted()
-    const conn = new FxInbox<FixtureWorkspaceFileWatchFrame>()
-    const breakNow = (): void => { conn.breakNow() }
-    streamBreakers.add(breakNow)
-    // Opt-in only: an unprompted frame would age every preview of demo.txt
-    // into its changed state on a timer the assembled snapshots cannot see.
-    const announce = options.fileChanges
-      ? setTimeout(() => {
-        conn.push({ kind: 'change', change: { absolutePath: `${WORKSPACE_FILES_ROOT}/notes/demo.txt`, version: 'fx-demo-v2' } })
-      }, 1000)
-      : undefined
-    try {
-      yield { kind: 'ready' }
-      yield* conn.drain(signal)
-    } finally {
-      if (announce !== undefined) clearTimeout(announce)
-      streamBreakers.delete(breakNow)
-    }
-  }
-
   async function* openRemoteEvents(
     signal: AbortSignal,
   ): AsyncGenerator<FixtureRemoteEventReadyFrame | FixtureRemoteEventFrame> {
@@ -4078,13 +3904,6 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
         })
       }
       if (title !== workspace.title) {
-        if (workspaces.some(candidate => candidate.workspaceId !== request.workspaceId && candidate.title === title)) {
-          return sessionErr({
-            code: 'workspace/name-conflict',
-            message: `workspace name '${title}' is already in use`,
-            details: { name: title },
-          })
-        }
         workspace.title = title
         workspace.updatedAt = new Date().toISOString()
         emitWorkspace({ type: 'upsert', workspace: workspaceSnapshot(workspace) })
@@ -4194,7 +4013,7 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
   }
 
   const rpc: ClientConnectionRpc = {
-    call(channel, endpoint, payload, signal) {
+    call(channel, endpoint, payload) {
       if (channel !== '/api') {
         return Promise.reject(new Error(`fixture connection RPC channel ${JSON.stringify(channel)} is unavailable`))
       }
@@ -4221,7 +4040,6 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
         }>
       }).args
       const sessionId = args.agentId
-      const callSignal = signal ?? new AbortController().signal
       const request = args.request
       switch (endpoint) {
         case 'commands/list': return Promise.resolve(commandRemotes.list(sessionId))
@@ -4284,20 +4102,11 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
             ],
           })
         }
-        case 'session/openWorkspacePath': {
+        case 'desktopFiles/open': {
           return sessionOk({ opened: true as const })
         }
-        case 'workspaceFiles/read': {
-          return Promise.resolve(workspaceFileRemotes.read(args.path ?? '', args.range ?? {}))
-        }
-        case 'workspaceFiles/stat': {
-          return Promise.resolve(workspaceFileRemotes.stat(args.path ?? ''))
-        }
-        case 'workspaceFiles/list': {
-          return Promise.resolve(workspaceFileRemotes.list(args.path ?? ''))
-        }
-        case 'session/canOpenWorkspacePath': return Promise.resolve({ ok: true, value: true })
-        case 'session/modelCatalog': return Promise.resolve({
+        case 'desktopFiles/canOpen': return Promise.resolve({ ok: true, value: true })
+        case 'models/catalog': return Promise.resolve({
           ok: true,
           value: {
             default: { provider: 'deepseek-official', model: 'deepseek-v4-flash' },
@@ -4335,10 +4144,6 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
         case 'session/list': return sessionApi.list(
           args._request as Parameters<FixtureSessionApi['list']>[0],
         )
-        case 'session/search': return sessionApi.search(
-          request as Parameters<FixtureSessionApi['search']>[0],
-          callSignal,
-        )
         case 'session/create': return sessionApi.create(
           request as Parameters<FixtureSessionApi['create']>[0],
         )
@@ -4363,19 +4168,7 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
         case 'session/cancel': return sessionApi.cancel(
           request as Parameters<FixtureSessionApi['cancel']>[0],
         )
-        case 'session/page': {
-          const page = request as FixturePageRequest
-          const pageSessionId = page.address.kind === 'session'
-            ? page.address.sessionId
-            : page.address.childSessionId
-          return sessionApi.history({
-            sessionId: pageSessionId,
-            throughSeq: page.throughSeq,
-            ...page.beforeSeq === undefined ? {} : { beforeSeq: page.beforeSeq },
-            ...page.maxMessages === undefined ? {} : { maxMessages: page.maxMessages },
-            ...page.turnWindow === undefined ? {} : { turnWindow: page.turnWindow },
-          })
-        }
+        case 'session/events': return sessionApi.events(request as FixtureEventsRequest)
         case '$events/result': return Promise.resolve(answerRemoteEvent(parseFixtureRemoteEventResult(args)))
         case 'workspace/create': return workspaceApi.create(request as WorkspaceCreateRequest)
         case 'workspace/rename': return workspaceApi.rename(request as WorkspaceRenameRequest)
@@ -4402,8 +4195,11 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
         case 'session/control': return openControl(signal)
         case 'remoteAccess/follow': return openAccess(signal)
         case 'session/follow': return openFollow(args.request as FixtureFollowRequest, signal)
+        case 'session/searchStream': return sessionApi.searchStream(
+          args.request as Parameters<FixtureSessionApi['searchStream']>[0],
+          signal,
+        )
         case 'workspace/follow': return openWorkspace(signal)
-        case 'workspaceFiles/changes': return openWorkspaceFileChanges(signal)
         default:
           throw new Error(`fixture connection stream endpoint ${JSON.stringify(endpoint)} is unavailable`)
       }
@@ -4457,7 +4253,6 @@ function fixtureOptionsFromLocation(): FixtureOptions {
     failWorkspaceAttach: query.get('fixtureAttach') === 'fail',
     dropSessionCreateResponse: query.get('fixtureSessionCreate') === 'drop-response',
     createFrameOrder: query.get('fixtureFrames') === 'workspace-first' ? 'workspace-first' : 'session-first',
-    fileChanges: query.get('fixtureFileChanges') === 'demo',
     presented: query.get('fixturePresented') === '1',
     viewerFork: query.get('fixtureFork') === 'viewer' || query.get('fixtureFork') === 'refused'
       || query.get('fixtureFork') === 'running',
